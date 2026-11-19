@@ -17,6 +17,7 @@ import TeachingPrepWorkspace from './components/TeachingPrepWorkspace.vue'
 import TodayWorkflow from './components/TodayWorkflow.vue'
 const LibraryWorkspace = defineAsyncComponent(() => import('./components/LibraryWorkspace.vue'))
 const ChatWorkspace = defineAsyncComponent(() => import('./components/ChatWorkspace.vue'))
+const RubricWorkspace = defineAsyncComponent(() => import('./components/RubricWorkspace.vue'))
 const AiPrepWorkspace = defineAsyncComponent(() => import('./components/AiPrepWorkspace.vue'))
 
 const now = ref(new Date())
@@ -186,6 +187,7 @@ const navigation = [
     { label: '教学视频生成', icon: VideoPlay, key: 'videos', lab: true },
   ] },
   { group: 'AI 教研与学情', icon: Reading, items: [
+    { label: '实验评价量表', icon: Reading, key: 'rubrics' },
     { label: '教学案例', icon: VideoPlay, key: 'cases' },
     { label: '教研论文', icon: Reading, key: 'papers' },
     { label: '心得体会', icon: Notebook, key: 'reflections' },
@@ -209,7 +211,7 @@ const skillPrompts = {
 }
 
 const sidebarCollapsed = ref(false)
-const workbenchPages = ['prep', 'slides', 'inquiry', 'cases', 'papers', 'reflections', 'chat']
+const workbenchPages = ['prep', 'slides', 'inquiry', 'cases', 'papers', 'reflections', 'chat', 'rubrics']
 const slideImport = ref(null)
 const pageFromHash = () => {
   const key = window.location.hash.slice(1)
@@ -532,6 +534,9 @@ function openTaskResult() {
         <AiPrepWorkspace v-if="activePage === 'prep'" :account-id="todoTeacher?.id"
           :get-token="getChatToken" :selected-slot="selectedPrepSlot" :initial-context="prepContext" @links-changed="refreshPrepLinks"
           @generation-state="reportPrepTask" @task-result="recentPrepTask = $event" />
+      </KeepAlive>
+      <KeepAlive :key="todoTeacher?.id || 'rubric-guest'">
+        <RubricWorkspace v-if="activePage === 'rubrics' && todoTeacher" :get-token="getChatToken" @open-prep="openFeature('prep', 'AI 备课中心')" />
       </KeepAlive>
       <TeachingPrepWorkspace v-if="activePage === 'inquiry'" :key="activePage" :mode="activePage"
         @ai-prep="openPrepFromDraft" @back="openFeature('home', '工作台首页')" />

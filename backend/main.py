@@ -23,6 +23,7 @@ from .chat import ChatReply, ChatRequest, chat_events, complete_chat
 from .config import ROOT, Settings
 from .database import make_engine
 from .models import Todo, User
+from .rubrics import build_rubric_router
 from .prep import build_prep_router
 from .prep_materials import build_material_router
 from .schemas import LegacyImport, Login, LoginResult, TodoCreate, TodoUpdate, TodoView, UserView
@@ -298,6 +299,7 @@ def create_app(settings: Settings | None = None):
         return Response(status_code=204)
 
     api.include_router(build_prep_router(get_db, current_user, ppt_master, settings.deepseek_api_key))
+    api.include_router(build_rubric_router(get_db, current_user, settings.deepseek_api_key))
     api.include_router(build_schedule_router(get_db, current_user))
     api.include_router(build_material_router(current_user, settings.deepseek_api_key))
     app.include_router(api)

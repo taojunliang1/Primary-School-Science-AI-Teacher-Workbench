@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue
 import { ArrowDown, ArrowUp, Camera, CirclePlus, Delete, Document, MagicStick } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import ChatArtifact from './ChatArtifact.vue'
+import CoursewareHistory from './CoursewareHistory.vue'
 import { encodeChatImage, previewChatArtifact, requestChatReply } from '../data/chatApi'
 import { apiMessage } from '../data/todoApi'
 import '../chat-workspace.css'
@@ -43,6 +44,12 @@ const deck = ref(null)
 const savedDeck = ref('')
 const savedSlidePositions = shallowRef(new WeakMap())
 const revision = ref(null)
+const historyOpen = ref(false)
+const historyError = ref('')
+const restoring = ref(false)
+const adoptedAiEdit = ref(false)
+const savedDeckObject = computed(() => savedDeck.value ? JSON.parse(savedDeck.value) : null)
+let restoreController
 const artifact = ref(null)
 const unpublished = ref(null)
 const page = ref(0)
@@ -81,7 +88,7 @@ const activeSlide = computed(() => deck.value?.slides[page.value])
 const originalPage = computed(() => savedSlidePositions.value.get(activeSlide.value))
 const lessonDirty = computed(() => savedLesson.value !== JSON.stringify(lesson))
 const deckDirty = computed(() => !!deck.value && savedDeck.value !== JSON.stringify(deck.value))
-const isBusy = computed(() => !!progress.value || saving.value || deckLoading.value || loading.value || photoBusy.value || aiEditBusy.value)
+const isBusy = computed(() => !!progress.value || saving.value || restoring.value || deckLoading.value || loading.value || photoBusy.value || aiEditBusy.value)
 const aiEdits = computed(() => {
   if (!aiSuggestion.value || !activeSlide.value) return []
   const before = slideText(activeSlide.value)
@@ -123,6 +130,8 @@ function setLesson(record = null) {
 }
 
 function setDeck(result = null, selectedPage = 0) {
+  adoptedAiEdit.value = false
+  historyOpen.value = false
   deck.value = result?.deck ?? null
   savedSlidePositions.value = new WeakMap((deck.value?.slides ?? []).map((slide, index) => [slide, index + 1]))
   artifact.value = result?.artifact ?? null
@@ -224,6 +233,8 @@ async function reloadLibrary() {
 }
 
 watch(() => props.accountId, id => {
+  restoreController?.abort()
+  restoring.value = false
   generationController?.abort()
   photoController?.abort()
   closeAiEditor()
@@ -286,6 +297,7 @@ watch([() => artifact.value?.id, originalPage], async ([fileId, slideNumber], _p
 })
 
 onBeforeUnmount(() => {
+  restoreController?.abort()
   generationController?.abort()
   photoController?.abort()
   aiEditController?.abort()
@@ -354,6 +366,7 @@ function applyPageEdit() {
   // Keep the current SVG visible as the saved version until the teacher saves the proposal.
   const savedPage = originalPage.value
   deck.value.slides[page.value] = proposal.slide
+  adoptedAiEdit.value = true
   savedSlidePositions.value.set(activeSlide.value, savedPage)
   closeAiEditor()
   message.value = '已应用到当前页草稿，保存后更新课件预览和 PPTX。'
@@ -611,7 +624,7 @@ async function saveDeck() {
   const id = currentId.value
   const accountId = props.accountId
   try {
-    const result = await request('put', '/lessons/' + id + '/deck', { deck: deck.value, revision: revision.value })
+    const result = await request('put', '/lessons/' + id + '/deck', { deck: deck.value, revision: revision.value, editKind: adoptedAiEdit.value ? 'ai' : 'manual' })
     if (id !== currentId.value || accountId !== props.accountId) return
     setDeck(result, page.value)
     message.value = '已保存并重新渲染 PPTX。'
@@ -619,6 +632,40 @@ async function saveDeck() {
     if (id === currentId.value && accountId === props.accountId) showError(error, true)
   } finally {
     if (accountId === props.accountId) saving.value = false
+  }
+}
+
+function openHistory() {
+  historyError.value = ''
+  historyOpen.value = true
+}
+
+async function restoreVersion(target) {
+  if (!historyOpen.value || deckDirty.value || isBusy.value || target === revision.value) return
+  const id = currentId.value
+  const accountId = props.accountId
+  const expected = revision.value
+  try {
+    await ElMessageBox.confirm(`将 v${target} 的课件恢复为 v${expected + 1}？当前 v${expected} 仍会保留在历史记录中。`, '确认恢复课件', {
+      confirmButtonText: '确认恢复', cancelButtonText: '继续比较',
+    })
+  } catch { return }
+  if (!historyOpen.value || id !== currentId.value || accountId !== props.accountId || expected !== revision.value || isBusy.value || deckDirty.value) return
+  const controller = new AbortController()
+  restoreController = controller
+  restoring.value = true
+  historyError.value = ''
+  try {
+    const result = await request('post', `/lessons/${id}/versions/${target}/restore`, { revision: expected }, controller.signal)
+    if (controller.signal.aborted || id !== currentId.value || accountId !== props.accountId) return
+    resetNotices()
+    setDeck(result)
+    emit('links-changed')
+    message.value = `已将 v${target} 恢复为 v${result.revision}，之前保存的版本仍可查看。`
+  } catch (e) {
+    if (!controller.signal.aborted) historyError.value = apiMessage(e)
+  } finally {
+    if (restoreController === controller) restoring.value = false
   }
 }
 </script>
@@ -711,7 +758,10 @@ async function saveDeck() {
       <section v-if="currentId" class="surface-card prep-panel prep-courseware" aria-labelledby="ai-prep-deck">
         <div class="prep-row">
           <h2 id="ai-prep-deck">课件精修</h2>
-          <span v-if="deck" class="prep-muted">版本 {{ revision }} · {{ deck.slides.length }} 页{{ deckDirty ? ' · 有未保存的修改' : '' }}</span>
+          <div v-if="deck" class="prep-actions">
+            <span class="prep-muted">版本 {{ revision }} · {{ deck.slides.length }} 页{{ deckDirty ? ' · 有未保存的修改' : '' }}</span>
+            <el-button size="small" plain :disabled="isBusy" @click="openHistory">历史版本</el-button>
+          </div>
         </div>
         <div class="generation-controls">
           <label>页数 <el-input-number v-model="pageCount" :min="2" :max="24" size="small" :disabled="isBusy" aria-label="生成课件页数" /></label>
@@ -804,6 +854,10 @@ async function saveDeck() {
         <p v-else-if="!progress && !deckLoading" class="prep-muted empty-deck"><el-icon><Document /></el-icon> 生成后即可编辑标题、正文、图解标注与讲稿，并下载新的 PPTX。</p>
       </section>
     </template>
+    <CoursewareHistory v-if="historyOpen && currentId && savedDeckObject" :key="accountId + ':' + currentId"
+      :lesson-id="currentId" :revision="revision" :current-deck="savedDeckObject" :artifact-id="artifact?.id" :get-token="getToken"
+      :request="request" :dirty="deckDirty" :restoring="restoring" :restore-error="historyError"
+      @close="historyOpen = false" @restore="restoreVersion" @reload="reloadCurrentDeck" />
     <el-dialog v-model="aiEditOpen" :title="'AI 改写第 ' + (page + 1) + ' 页'" width="min(700px, calc(100vw - 24px))"
       destroy-on-close @close="closeAiEditor">
       <div class="ai-edit-dialog">

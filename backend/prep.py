@@ -1,7 +1,9 @@
 """Teacher-owned lesson plans and revisioned PowerPoint source."""
 
 import json
-from typing import Annotated
+from datetime import datetime
+from itertools import zip_longest
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -10,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .artifacts import ArtifactNotFound, artifact_path, load_artifact_source
-from .models import CoursewareProject, LessonUnit, PrepSlotLink, User
+from .models import CoursewareProject, CoursewareVersion, LessonUnit, PrepSlotLink, User
 from .prep_ai import EquipmentList, extract_equipment, suggest_slide
 from .skill_runtime.media import MediaUnavailable
 from .skill_runtime.ppt_master import MAX_SLIDES, DeckSpecError, SkillUnavailable
@@ -84,6 +86,7 @@ class DeckUpdate(BaseModel):
 
     deck: dict
     revision: Revision
+    editKind: Literal["manual", "ai"] = "manual"
 
     @model_validator(mode="after")
     def cap_source(self):
@@ -106,6 +109,27 @@ class DeckView(BaseModel):
     deck: dict
     revision: Revision
     artifact: DeckArtifact
+
+
+class SnapshotView(BaseModel):
+    revision: Revision
+    summary: str
+    createdAt: datetime
+    artifactId: str
+    slideCount: int
+
+
+class RestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: Revision
+
+
+def edit_summary(old, new, kind):
+    changed = [str(i) for i, (a, b) in enumerate(zip_longest(old["slides"], new["slides"]), 1) if a != b]
+    action = "采纳 AI 建议后保存" if kind == "ai" else "编辑保存"
+    if changed:
+        return f"{action} · 变动页码：{ '、'.join(changed) }"
+    return f"{action} · 页面内容未变"
 
 
 class SlideAiEdit(BaseModel):
@@ -176,6 +200,18 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
 
     def get_project(db, lesson_id):
         return db.scalar(select(CoursewareProject).where(CoursewareProject.lesson_id == lesson_id))
+
+    def own_version(db, user_id, lesson_id, target):
+        own_lesson(db, user_id, lesson_id)
+        version = db.scalar(select(CoursewareVersion).join(CoursewareProject)
+                            .where(CoursewareProject.lesson_id == lesson_id, CoursewareVersion.revision == target))
+        if version is None:
+            raise HTTPException(404, "找不到该课件版本")
+        return version
+
+    def archive(db, project_id, revision, summary, source, artifact_id, count):
+        db.add(CoursewareVersion(project_id=project_id, revision=revision, summary=summary,
+                                 slides_json=source, artifact_id=artifact_id, slide_count=count))
 
     def commit_lesson(db):
         try:
@@ -268,12 +304,17 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
                 raise version_conflict()
             revision = next_revision(project.revision)
             update_project(db, project.id, project.revision, revision=revision, **fields)
+            summary = "关联新课件"
         else:
             if payload.revision is not None:
                 raise version_conflict()
             revision = 1
-            db.add(CoursewareProject(lesson_id=lesson_id, revision=revision, **fields))
+            project = CoursewareProject(lesson_id=lesson_id, revision=revision, **fields)
+            db.add(project)
+            summary = "首次关联课件"
         try:
+            db.flush()
+            archive(db, project.id, revision, summary, source, payload.artifactId, slide_count)
             db.commit()
         except IntegrityError as exc:
             db.rollback()
@@ -295,6 +336,7 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
         if project is None:
             raise HTTPException(404, "该备课项目还没有生成课件")
         revision = next_revision(payload.revision)
+        previous = project.slides_json
         update_project(db, project.id, payload.revision, revision=revision)
         try:
             result = ppt_master.create(payload.deck, user.id, expected_pages=len(payload.deck["slides"]))
@@ -310,8 +352,42 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
             .where(CoursewareProject.id == project.id)
             .values(slides_json=source, artifact_id=result.artifact_id, slide_count=result.slide_count)
         )
+        archive(db, project.id, revision, edit_summary(previous, source, payload.editKind),
+                source, result.artifact_id, result.slide_count)
         db.commit()
         return deck_view(user.id, source, revision, result.artifact_id, result.slide_count)
+
+    @router.get("/lessons/{lesson_id}/versions", response_model=list[SnapshotView])
+    def list_versions(lesson_id: LessonId, db: DB, user: Teacher):
+        own_lesson(db, user.id, lesson_id)
+        v = CoursewareVersion
+        rows = db.execute(select(v.revision, v.summary, v.created_at.label("createdAt"),
+                                 v.artifact_id.label("artifactId"), v.slide_count.label("slideCount"))
+                          .join(CoursewareProject, CoursewareProject.id == v.project_id)
+                          .where(CoursewareProject.lesson_id == lesson_id).order_by(v.revision.desc()))
+        return rows.mappings().all()
+
+    @router.get("/lessons/{lesson_id}/versions/{target}", response_model=DeckView)
+    def read_version(lesson_id: LessonId, target: LessonId, db: DB, user: Teacher):
+        version = own_version(db, user.id, lesson_id, target)
+        return deck_view(user.id, version.slides_json, target, version.artifact_id, version.slide_count)
+
+    @router.post("/lessons/{lesson_id}/versions/{target}/restore", response_model=DeckView)
+    def restore_version(lesson_id: LessonId, target: LessonId, payload: RestoreRequest, db: DB, user: Teacher):
+        version = own_version(db, user.id, lesson_id, target)
+        if target == payload.revision:
+            raise HTTPException(409, "当前版本无需恢复，请刷新版本记录")
+        artifact_id, source, count = version.artifact_id, version.slides_json, version.slide_count
+        try:
+            artifact_path(user.id, artifact_id)
+        except ArtifactNotFound as exc:
+            raise HTTPException(409, "历史 PPTX 文件不可用，当前版本未修改") from exc
+        revision = next_revision(payload.revision)
+        update_project(db, version.project_id, payload.revision, revision=revision,
+                       slides_json=source, artifact_id=artifact_id, slide_count=count)
+        archive(db, version.project_id, revision, f"从 v{target} 恢复", source, artifact_id, count)
+        db.commit()
+        return deck_view(user.id, source, revision, artifact_id, count)
 
     @router.post("/lessons/{lesson_id}/deck/slides/{page}/ai-edit", response_model=SlideSuggestion)
     async def suggest_page_edit(lesson_id: LessonId, page: Annotated[int, Path(ge=1, le=MAX_SLIDES)],

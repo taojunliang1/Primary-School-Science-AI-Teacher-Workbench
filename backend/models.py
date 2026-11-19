@@ -89,6 +89,18 @@ class CoursewareProject(Record, Base):
     revision: Mapped[int] = mapped_column(Integer)
 
 
+class CoursewareVersion(Record, Base):
+    __tablename__ = "courseware_versions"
+    __table_args__ = (UniqueConstraint("project_id", "revision", name="uq_courseware_versions_revision"),)
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("courseware_projects.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+    summary: Mapped[str] = mapped_column(String(240))
+    slides_json: Mapped[dict] = mapped_column(JSON)
+    artifact_id: Mapped[str] = mapped_column(String(32))
+    slide_count: Mapped[int] = mapped_column(Integer)
+
+
 class AIGeneration(Record, TeacherOwned, Base):
     __tablename__ = "ai_generations"
     type: Mapped[str] = mapped_column(String(32))
@@ -129,3 +141,11 @@ class StudentWork(Record, Base):
     description: Mapped[str] = mapped_column(Text)
     image_url: Mapped[str | None] = mapped_column(String(512))
     award_level: Mapped[str | None] = mapped_column(String(40))
+
+
+class LessonRubric(Base):
+    __tablename__ = "lesson_rubrics"
+    lesson_id: Mapped[int] = mapped_column(ForeignKey("lesson_units.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    basis: Mapped[str] = mapped_column(String(64))
+    criteria: Mapped[list] = mapped_column(JSON)
