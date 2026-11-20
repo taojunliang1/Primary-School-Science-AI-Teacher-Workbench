@@ -244,7 +244,7 @@ function openMobileNav() {
 function openFeature(key, label) {
   mobileSidebarOpen.value = false
   if (skillPrompts[key]) {
-    chatPrompt.value = { text: skillPrompts[key], model: 'science' }
+    chatPrompt.value = { text: skillPrompts[key], model: 'general' }
     key = 'chat'
   }
   if (key === 'home') {
@@ -310,7 +310,7 @@ function submitSearch() {
   const match = all.find((item) => item.label.replace(/\s+/g, '').toLowerCase().includes(query))
   if (match) openFeature(match.key, match.label)
   else {
-    chatPrompt.value = { text: searchValue.value.trim(), model: 'science' }
+    chatPrompt.value = { text: searchValue.value.trim(), model: 'general' }
     openFeature('chat', 'AI 对话')
   }
   searchValue.value = ''

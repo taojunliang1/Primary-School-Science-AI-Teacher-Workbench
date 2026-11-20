@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .artifacts import ArtifactNotFound, artifact_path, artifact_root
 from .artifact_preview import preview_slide
+from .streaming import with_heartbeats
 from .chat import ChatReply, ChatRequest, chat_events, complete_chat
 from .config import ROOT, Settings
 from .database import make_engine
@@ -146,8 +147,8 @@ def create_app(settings: Settings | None = None):
 
         async def events():
             try:
-                async for event in chat_events(payload, settings.deepseek_api_key, skill_registry,
-                                               ppt_master, media, user_id):
+                async for event in with_heartbeats(chat_events(payload, settings.deepseek_api_key, skill_registry,
+                                               ppt_master, media, user_id)):
                     yield json.dumps(event, ensure_ascii=False) + "\n"
             except HTTPException as exc:
                 yield json.dumps({"type": "error", "message": exc.detail}, ensure_ascii=False) + "\n"

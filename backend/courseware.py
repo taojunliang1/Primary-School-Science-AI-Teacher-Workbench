@@ -326,7 +326,7 @@ async def _draft_in_sections(complete, prompt, context, expected_pages, expected
 
 
 async def courseware_events(complete, context, ppt_master, media, user_id, model,
-                            expected_pages, expected_title, photo_sources):
+                            expected_pages, expected_title, photo_sources, *, visual_review=False):
     constraints = (
         f"总页数：{expected_pages or '由课堂内容决定，通常 8–12 页'}\n"
         f"指定标题：{expected_title or '从教师需求提取'}"
@@ -434,6 +434,13 @@ async def courseware_events(complete, context, ppt_master, media, user_id, model
         )
     except DeckSpecError as exc:
         raise HTTPException(502, str(exc)) from exc
+    visual_record = None
+    if visual_review:
+        from .visual_review import bounded_review
+        yield {"type": "tool_start", "label": "正在抽样回看课件画面并修订"}
+        result, visual_record = await bounded_review(
+            complete, checked, result, ppt_master, user_id, original, plan, photo_sources)
+        yield {"type": "tool_result", "tool": visual_record}
     artifact = {
         "id": result.artifact_id, "filename": result.filename, "size": result.size,
         "slideCount": result.slide_count, "downloadUrl": f"/api/v1/chat/artifacts/{result.artifact_id}",
@@ -442,8 +449,10 @@ async def courseware_events(complete, context, ppt_master, media, user_id, model
               "summary": f"已导出 {result.slide_count} 页 PPTX", "artifact": artifact}
     yield {"type": "tool_result", "tool": record}
     text = f"已生成 **{result.slide_count} 页可编辑课件**，含逐页教师备注。点击下方文件卡片预览或下载。"
+    if visual_record:
+        text += "\n\n" + visual_record["summary"] + "。此检查基于浏览器投影片预览，请在 PowerPoint 中核对最终效果。"
     if not audit_returned:
         text += "\n\n已完成逐页版面检查，模型审稿未返回完整结果，请核对科学表述后使用。"
     if missing:
         text += "\n\n第 " + "、".join(map(str, missing)) + " 页未能匹配到配图，已保留课堂观察文字。"
-    yield {"type": "done", "reply": {"text": text, "model": model, "tool_trace": [record], "artifacts": [artifact]}}
+    yield {"type": "done", "reply": {"text": text, "model": model, "tool_trace": [*([visual_record] if visual_record else []), record], "artifacts": [artifact]}}

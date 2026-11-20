@@ -89,7 +89,9 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    model: Literal["science", "general"] = "science"
+    model: Literal["science", "general"] = "general"
+    thinking: bool = True
+    visual_review: bool = True
     messages: Annotated[list[ChatMessage], Field(min_length=1, max_length=20)]
     enable_skills: bool = True
     web_search: bool = False
@@ -99,8 +101,6 @@ class ChatRequest(BaseModel):
     def check_context(self):
         if self.messages[-1].role != "user" or sum(len(message.content) for message in self.messages) > 48000:
             raise ValueError("需要以用户消息结束，且上下文不能超过 48000 字符")
-        if self.images and self.model != "science":
-            raise ValueError("图片识别需要 DeepSeek Flash")
         for image in self.images:
             try:
                 raw = base64.b64decode(image, validate=True)
@@ -130,8 +130,8 @@ def _provider_error(status: int) -> HTTPException:
     return HTTPException(code, detail)
 
 
-async def _stream_deepseek(client, key, model, messages, tools, max_tokens=4096, *,
-                           thinking=False, json_output=False):
+async def _stream_deepseek(client, key, model, messages, tools, max_tokens=8192, *,
+                           thinking=False, effort="low", json_output=False):
     payload = {
         "model": model,
         "messages": messages,
@@ -140,7 +140,7 @@ async def _stream_deepseek(client, key, model, messages, tools, max_tokens=4096,
         "stream": True,
     }
     if thinking:
-        payload["reasoning_effort"] = "low"
+        payload["reasoning_effort"] = effort
     if json_output:
         payload["response_format"] = {"type": "json_object"}
     if tools:
@@ -176,7 +176,10 @@ async def _stream_deepseek(client, key, model, messages, tools, max_tokens=4096,
 async def collect_deepseek_text(client, key, model, messages, **options):
     parts = []
     async for chunk in _stream_deepseek(client, key, model, messages, None, **options):
-        parts.extend((choice.get("delta") or {}).get("content") or "" for choice in chunk.get("choices", []))
+        for choice in chunk.get("choices", []):
+            if choice.get("finish_reason") == "length":
+                raise HTTPException(502, "AI 本阶段达到输出上限，结果尚不完整，请缩小任务后重试")
+            parts.append((choice.get("delta") or {}).get("content") or "")
     return "".join(parts)
 
 
@@ -246,7 +249,7 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
                       ppt_master: PptMasterService, media: MediaService, user_id: int):
     if not key:
         raise HTTPException(503, "DeepSeek 尚未配置，请在后端设置 API 密钥")
-    model = MODELS[payload.model]
+    model = MODELS["science" if payload.images else payload.model]
     provider_model = model
     system_prompt = SYSTEM_PROMPT.format(skills=registry.catalog_text())
     latest = payload.messages[-1].content
@@ -281,14 +284,16 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
     artifacts: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10), trust_env=False) as client:
+            courseware_model = MODELS["science"] if payload.images else MODELS["general"]
+            async def complete_stage(prompt, context, *, model=courseware_model, **options):
+                stage_messages = [{"role": "system", "content": prompt}, *context]
+                return await collect_deepseek_text(client, key, model, stage_messages, **options)
+
             if plan_courseware:
-                async def complete_stage(prompt, context, **options):
-                    stage_messages = [{"role": "system", "content": prompt}, *context]
-                    return await collect_deepseek_text(client, key, model, stage_messages, **options)
 
                 async for event in courseware_events(
-                    complete_stage, messages[1:], ppt_master, media, user_id, model,
-                    pages, deck_title, payload.web_search,
+                    complete_stage, messages[1:], ppt_master, media, user_id, courseware_model,
+                    pages, deck_title, payload.web_search, visual_review=payload.visual_review,
                 ):
                     yield event
                 return
@@ -297,13 +302,21 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
                 if tools and round_tools is None:
                     messages.append({"role": "system", "content": "工具已执行完毕。总结已经取得的结果，并如实说明未完成的部分。"})
                 content = []
+                reasoning = []
+                finish_reason = None
                 calls: dict[int, dict[str, Any]] = {}
                 async for chunk in _stream_deepseek(
-                    client, key, model, messages, round_tools
+                    client, key, model, messages, round_tools,
+                    thinking=payload.thinking, effort="high", max_tokens=16384 if payload.thinking else 8192,
                 ):
                     provider_model = chunk.get("model") or provider_model
                     for choice in chunk.get("choices", []):
+                        finish_reason = choice.get("finish_reason") or finish_reason
                         delta = choice.get("delta") or {}
+                        if delta.get("reasoning_content"):
+                            if not reasoning:
+                                yield {"type": "tool_start", "label": "正在深入分析科学问题"}
+                            reasoning.append(delta["reasoning_content"])
                         part = delta.get("content")
                         if part:
                             content.append(part)
@@ -319,6 +332,9 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
                                 call["function"]["name"] = function["name"]
                             call["function"]["arguments"] += function.get("arguments") or ""
                 text = "".join(content).strip()
+                if finish_reason == "length":
+                    text = (text + "\n\n本次回复达到输出上限，尚未完成。请发送“继续”接着展开。").strip()
+                    break
                 if not calls or not round_tools:
                     if not text and not artifacts:
                         raise HTTPException(502, "DeepSeek 未返回可显示的回复，请重试")
@@ -327,12 +343,22 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
                 tool_calls = [calls[position] for position in sorted(calls)]
                 if len(tool_calls) > 8 or any(not call["id"] for call in tool_calls):
                     raise HTTPException(502, "DeepSeek 返回了无效的工具调用，请缩小任务范围后重试")
-                messages.append({"role": "assistant", "content": text or None, "tool_calls": tool_calls})
+                messages.append({"role": "assistant", "content": text or None, "tool_calls": tool_calls,
+                                 **({"reasoning_content": "".join(reasoning)} if payload.thinking else {})})
                 yield {"type": "tool_phase"}
                 for call in tool_calls:
                     function = call["function"]
                     name = function["name"]
                     yield {"type": "tool_start", "label": TOOL_LABELS.get(name, "正在处理工具调用")}
+                    if name == "create_ppt_with_ppt_master" and payload.enable_skills:
+                        # Model-discovered courseware requests use the same quality pipeline.
+                        async for event in courseware_events(
+                            complete_stage, [m for m in messages[1:] if m["role"] == "user"],
+                            ppt_master, media, user_id, courseware_model,
+                            pages, deck_title, payload.web_search, visual_review=payload.visual_review,
+                        ):
+                            yield event
+                        return
                     if name == "search_web" and searches_left:
                         searches_left -= 1
                         data, record = await _search_web(client, key, function["arguments"])

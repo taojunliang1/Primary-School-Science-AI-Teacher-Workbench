@@ -22,7 +22,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['insert-into-slides', 'prompt-consumed'])
 const promptIcons = { Reading, Sunny, Connection, DataAnalysis, Files }
-const models = [{ id: 'science', name: 'DeepSeek Flash' }, { id: 'general', name: 'DeepSeek V4 Pro' }]
+const models = [{ id: 'general', name: 'DeepSeek V4 Pro' }, { id: 'science', name: 'DeepSeek Flash' }]
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
 const fileExtensions = /\.(?:jpe?g|png|webp|gif|pdf|docx|txt|csv|xlsx)$/i
 const accept = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.docx,.txt,.csv,.xlsx'
@@ -142,7 +142,7 @@ function selectSession(sessionId) {
 }
 
 function newSession() {
-  const session = { id: id(), title: defaultTitle, customTitle: false, model: active.value?.model || 'science', updatedAt: Date.now(), messages: [] }
+  const session = { id: id(), title: defaultTitle, customTitle: false, model: 'general', thinking: true, visualReview: true, updatedAt: Date.now(), messages: [] }
   sessions.value.unshift(session)
   query.value = ''
   selectSession(session.id)
@@ -151,7 +151,7 @@ function newSession() {
 watch([() => props.promptRequest, loading], ([request, restoring]) => {
   if (!request || restoring) return
   if (active.value?.messages.length || draft.value?.text || draft.value?.attachments.length) newSession()
-  active.value.model = request.model
+  active.value.model = request.model || 'general'
   draft.value.text = request.text
   emit('prompt-consumed')
   nextTick(() => composer.value?.focus())
@@ -267,13 +267,14 @@ async function generate(session, target) {
   if (lastQuestion < 0) return ElMessage.warning('请先输入文字问题')
   const messages = history.slice(0, lastQuestion + 1)
   if (model !== 'science' && messages.at(-1).attachments?.some(item => item.image && item.file)) {
-    return ElMessage.warning('请切换到 DeepSeek Flash 识别图片')
+    ElMessage.info('本条图片消息由 Flash 识读，下条文字消息继续使用所选模型')
   }
   const job = reactive({ controller, targetId: target?.id, text: '', status: '正在等待 DeepSeek 回复', toolTrace: [] })
   jobs.set(session.id, job)
   if (activeId.value === session.id && !target) void scrollToEnd()
   try {
     const result = await requestChatReply({
+      thinking: session.thinking !== false, visualReview: session.visualReview !== false,
       messages, model, token, signal: controller.signal, webSearch: !!session.webSearch,
       onEvent(event) {
         if (event.type === 'delta') job.text += event.text
@@ -310,8 +311,7 @@ function send() {
   if (!props.accountId) return ElMessage.warning('请先在工作台首页登录教师账号')
   if (!session || !canSend.value) return
   const attachments = draft.value.attachments
-  const hasImage = attachments.some(item => item.image)
-  if (hasImage && session.model !== 'science') return ElMessage.warning('请切换到 DeepSeek Flash 识别图片')
+
   const text = draft.value.text.trim() || '请分析我附上的图片。'
   if (!session.messages.length && !session.customTitle) session.title = Array.from(text.replace(/\s+/g, ' ') || attachments[0]?.name || defaultTitle).slice(0, 28).join('')
   session.messages.push({ id: id(), role: 'user', text, attachments })
@@ -483,6 +483,8 @@ function insertIntoSlides(message) {
               <button type="button" class="chat-tool"><span class="chat-slash" aria-hidden="true">/</span><span>快捷指令</span></button>
               <template #dropdown><el-dropdown-menu><el-dropdown-item v-for="prompt in chatPrompts" :key="prompt.id" :command="prompt.text">{{ prompt.title }}</el-dropdown-item></el-dropdown-menu></template>
             </el-dropdown>
+            <el-checkbox v-if="active" :model-value="active.thinking !== false" :disabled="!!pending" @change="active.thinking = $event; persist()" title="回答前深入分析；关闭可更快得到回复">深度思考</el-checkbox>
+            <el-checkbox v-if="active" :model-value="active.visualReview !== false" :disabled="!!pending" @change="active.visualReview = $event; persist()" title="导出后抽查画面并修订，会增加等待时间与模型用量">课件画面复审</el-checkbox>
             <el-checkbox v-if="active" v-model="active.webSearch" :disabled="!!pending" @change="persist">联网搜索</el-checkbox>
             <span class="chat-skill-status" :class="{ 'is-ready': skillStatus.ready }">
               <el-icon><Connection /></el-icon>

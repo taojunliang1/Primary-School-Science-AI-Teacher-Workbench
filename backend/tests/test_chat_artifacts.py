@@ -158,7 +158,7 @@ def test_stream_exports_editable_deck_without_external_skills(server, monkeypatc
     stages = []
 
     async def fake_stream(_client, _key, model, messages, tools, max_tokens=4096, *,
-                          thinking=False, json_output=False):
+                          thinking=False, effort="low", json_output=False):
         assert tools is None
         stages.append((thinking, json_output))
         if not json_output:
@@ -175,7 +175,7 @@ def test_stream_exports_editable_deck_without_external_skills(server, monkeypatc
         yield {"model": model, "choices": [{"delta": {"content": text}}]}
 
     monkeypatch.setattr("backend.chat._stream_deepseek", fake_stream)
-    body = {"messages": [{"role": "user", "content": "制作《水循环》3 页 PPT"}]}
+    body = {"visual_review": False, "messages": [{"role": "user", "content": "制作《水循环》3 页 PPT"}]}
     assert client.post(API + "/chat/stream", json=body).status_code == 401
     headers = login(client, password)
     response = client.post(API + "/chat/stream", headers=headers, json=body)
@@ -221,7 +221,7 @@ def test_targeted_repair_keeps_good_pages_and_reports_all_issues(server, monkeyp
     requests = []
 
     async def fake_stream(_client, _key, _model, messages, tools, max_tokens=4096, *,
-                          thinking=False, json_output=False):
+                          thinking=False, effort="low", json_output=False):
         assert tools is None
         prompt = messages[0]["content"]
         final = messages[-1]["content"]
@@ -249,6 +249,7 @@ def test_targeted_repair_keeps_good_pages_and_reports_all_issues(server, monkeyp
 
     monkeypatch.setattr("backend.chat._stream_deepseek", fake_stream)
     response = client.post(API + "/chat/completions", headers=login(client, password), json={
+        "visual_review": False,
         "messages": [{"role": "user", "content": "制作《水滴从哪里来》4 页 PPT"}],
     })
     assert response.status_code == 200, response.text
@@ -267,7 +268,7 @@ def test_long_deck_can_compose_sections_after_incomplete_generation(server, monk
     draft_attempts = []
 
     async def fake_stream(_client, _key, _model, messages, tools, max_tokens=4096, *,
-                          thinking=False, json_output=False):
+                          thinking=False, effort="low", json_output=False):
         request = messages[0]["content"]
         if not json_output:
             output = "逐页设计正反观察和比较证据。"
@@ -290,6 +291,7 @@ def test_long_deck_can_compose_sections_after_incomplete_generation(server, monk
 
     monkeypatch.setattr("backend.chat._stream_deepseek", fake_stream)
     result = client.post(API + "/chat/completions", headers=login(client, password), json={
+        "visual_review": False,
         "messages": [{"role": "user", "content": "制作《观察水滴》9 页 PPT"}],
     })
     assert result.status_code == 200, result.text

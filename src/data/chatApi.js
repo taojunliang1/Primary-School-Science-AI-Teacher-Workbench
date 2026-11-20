@@ -17,7 +17,7 @@ export async function encodeChatImage(file, maxDimension = 1200) {
   }
 }
 
-export async function requestChatReply({ messages, model, token, signal, webSearch, onEvent }) {
+export async function requestChatReply({ messages, model, token, signal, webSearch, thinking = true, visualReview = true, onEvent }) {
   // Keep recent text turns only, excluding historical demo replies and local attachments.
   const context = []
   let remaining = 48000
@@ -37,7 +37,7 @@ export async function requestChatReply({ messages, model, token, signal, webSear
   const response = await fetch('/api/v1/chat/stream', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages: context, enable_skills: true, web_search: webSearch, images }),
+    body: JSON.stringify({ model, thinking, visual_review: visualReview, messages: context, enable_skills: true, web_search: webSearch, images }),
     signal,
   })
   if (!response.ok) {
