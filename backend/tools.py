@@ -97,26 +97,27 @@ TOOLS: list[dict[str, Any]] = [
                     "title": {"type": "string", "description": "整套 PPT 标题"},
                     "subtitle": {"type": "string", "description": "副标题或一句话说明"},
                     "audience": {"type": "string", "description": "受众，例如小学四年级学生"},
-                    "theme": {"type": "string", "enum": ["science", "warm", "ocean"], "description": "青绿科学、暖色自然或深蓝探究"},
+                    "theme": {"type": "string", "enum": ["science", "field", "warm", "ocean"], "description": "青绿科学、观察手册、暖色自然或深蓝探究"},
                     "slides": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 24,
+                        "maxItems": 30,
                         "items": {
                             "type": "object",
                             "properties": {
                                 "layout": {
                                     "type": "string",
-                                    "enum": ["cover", "section", "content", "figure", "compare", "process", "inquiry", "concepts", "quote", "end", "diagram", "record"],
-                                    "description": "figure 观察图片，compare 对比，process 顺序，inquiry 实验，diagram 图解，record 观察记录表",
+                                    "enum": ["cover", "section", "content", "figure", "compare", "process", "inquiry", "concepts", "quote", "focus", "end", "diagram", "record"],
+                                    "description": "figure 观察图片，compare 对比，process 顺序，inquiry 实验，diagram 图解，focus 关键数据，record 观察记录表",
                                 },
                                 "title": {"type": "string"},
                                 "subtitle": {"type": "string"},
+                                "value": {"type": "string", "maxLength": 40},
                                 "bullets": {
                                     "type": "array",
                                     "maxItems": 6,
-                                    "description": "content、figure、quote 的投影文字，每条尽量控制在 30 个字",
-                                    "items": {"type": "string", "maxLength": 100},
+                                    "description": "投影核心要点或图解旁原理解析，建议采用“小标题：具体现象/机制/条件”的饱满表述",
+                                    "items": {"type": "string", "maxLength": 180},
                                 },
                                 "items": {
                                     "type": "array", "minItems": 2, "maxItems": 4,
@@ -124,16 +125,22 @@ TOOLS: list[dict[str, Any]] = [
                                     "items": {
                                         "type": "object", "required": ["label", "detail"], "additionalProperties": False,
                                         "properties": {
-                                            "label": {"type": "string", "maxLength": 28},
-                                            "detail": {"type": "string", "maxLength": 85},
+                                            "label": {"type": "string", "maxLength": 48},
+                                            "detail": {"type": "string", "maxLength": 220},
                                         },
                                     },
                                 },
-                                "takeaway": {"type": "string", "maxLength": 70, "description": "本页的核心结论、证据提示或学生要回答的问题"},
-                                "note": {"type": "string", "description": "教师演讲者备注"},
+                                "takeaway": {"type": "string", "maxLength": 120, "description": "本页的核心结论、证据提示或学生要回答的深度问题"},
+                                "note": {"type": "string", "description": "详实的教师演讲者备注（含引导语、预设学生回答、迷思纠偏与实验提醒）"},
                                 "visualPreset": {
-                                    "type": "string", "enum": ["silkworm-body", "silkworm-cycle", "air-cup", "water-cycle"],
-                                    "description": "用于 diagram，选择与页面主题一致的科学图解。",
+                                    "type": "string",
+                                    "enum": [
+                                        "silkworm-body", "silkworm-cycle", "silkworm-egg", "silkworm-larva",
+                                        "silkworm-pupa", "silkworm-moth", "air-cup", "water-cycle",
+                                        "insect-body", "insect-incomplete-cycle", "circuit-simple",
+                                        "states-of-matter", "plant-organs", "lever-balance", "optics-light", "magnet-poles",
+                                    ],
+                                    "description": "用于 diagram，选择与页面主题一致的科学图解预设。",
                                 },
                                 "image": {
                                     "type": "object",

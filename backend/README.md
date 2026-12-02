@@ -32,10 +32,18 @@ python -m venv .venv
 | `POST /chat/stream` | 实时接收回复、工具进度及下载信息 |
 | `POST /chat/completions` | 一次性返回完整回复和工具结果 |
 | `GET /chat/artifacts/{id}` | 下载当前账号由技能生成的 PPTX |
+| `GET /subjects` | 小学科学/初中物理学科配置目录 |
+| `GET /prep/lessons`、`POST /prep/lessons` | 按账号管理带 subjectId 的备课包 |
+| `GET /prep/lessons/{id}/versions` | 当前课题的课件历史版本 |
+| `GET /prep/lessons/{id}/rubric`、`PUT /prep/lessons/{id}/rubric` | 查看、核对并保存本课量表 |
+| `POST /prep/lessons/{id}/diagnoses` | 依据已确认量表进行照片诊断，最多 2 张 |
+| `PUT /prep/lessons/{id}/diagnoses/{diagnosisId}` | 教师核对转录、证据、判定后确认 |
+| `POST /prep/lessons/{id}/diagnoses/{diagnosisId}/append` | 将讲评页追加为课件新版本 |
+| `GET /prep/lessons/{id}/diagnoses/{diagnosisId}/feedback.png` | 下载已确认诊断的成长反馈卡，另支持 SVG |
 
-迁移同时建立课表、班级、学生、AI 任务、实验报告和科创作品的基础表。这些模块的业务接口后续按需接入。
+课表、备课包、课件版本、量表及照片诊断已提供业务接口；班级、学生、AI 任务、传统实验报告和科创作品仍主要是预留基础表。当前迁移版本为 0006，升级前请备份数据库及生成文件；详细照片诊断数据边界见 [本次实施记录](../docs/2026-12-03-跨学科与实验诊断闭环实施评估.md)。
 
-在项目根目录的本地 `.env` 设置 `DEEPSEEK_API_KEY`，重启 FastAPI。在首页登录后进入「AI 对话」发送文字，即可使用 DeepSeek。会话历史保存在浏览器，请求发送近期文字和本轮选中的图片。Flash 支持图片分析，其他附件保存在本地预览。密钥由后端读取，FastAPI 需要能直接通过 HTTPS 访问 `api.deepseek.com`。
+在项目根目录的本地 `.env` 设置 `DEEPSEEK_API_KEY`，重启 FastAPI。在首页登录后进入「AI 对话」发送文字，即可使用 DeepSeek。会话历史保存在浏览器，请求发送近期文字和本轮选中的图片。Flash 支持图片分析；PDF/DOCX 会通过后端提取文字，TXT/CSV 读取文字后作为本轮参考资料发送给模型，每份文档最多 5 MB。长文档只发送预算内摘录并显示范围提示，刷新后丢失原文件的附件需重新选择；XLSX 请先转为 CSV。密钥由后端读取，FastAPI 需要能直接通过 HTTPS 访问 `api.deepseek.com`。
 
 ### 技能调用与 ppt-master
 

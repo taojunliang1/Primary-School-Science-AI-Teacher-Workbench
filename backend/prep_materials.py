@@ -163,14 +163,14 @@ def txt_text(data: bytes):
         raise HTTPException(422, "请将 TXT 文件保存为 UTF-8 编码后重试") from exc
 
 
-READERS = {".pdf": pdf_text, ".docx": docx_text, ".txt": txt_text}
+READERS = {".pdf": pdf_text, ".docx": docx_text, ".txt": txt_text, ".csv": txt_text}
 
 
 def material_text(payload: MaterialUpload) -> MaterialText:
     filename = PurePosixPath(payload.filename.replace("\\", "/")).name
     suffix = PurePosixPath(filename).suffix.lower()
     if suffix not in READERS:
-        raise HTTPException(415, "请选择 PDF、DOCX 或 UTF-8 TXT 文件")
+        raise HTTPException(415, "请选择 PDF、DOCX、CSV 或 UTF-8 TXT 文件")
     try:
         data = base64.b64decode(payload.contentBase64, validate=True)
     except ValueError as exc:

@@ -12,47 +12,36 @@ from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from .courseware import courseware_events
+from .courseware import courseware_events, extract_json_object
 from .skill_registry import SkillRegistry
 from .skill_runtime.media import MediaService
-from .skill_runtime.ppt_master import PptMasterService
+from .skill_runtime.ppt_master import MAX_SLIDES, PptMasterService
 from .tools import TOOLS, ToolExecutor
+from .subjects import DEFAULT_SUBJECT, get_subject, subject_prompt
 
 log = logging.getLogger(__name__)
 
 MODELS = {"science": "deepseek-flash", "general": "deepseek-v4-pro"}
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 5
 SYSTEM_PROMPT = (
-    "你是小学科学教师的教学助手。用中文回答，语言适合教师和小学生。"
-    "可用 Markdown、表格及 LaTeX 表达，设计实验时指出必要的安全注意事项。"
-    "对未经核实的数据说明局限。\n\n"
-    "你可以调用本机技能工具。规则：\n"
-    "1. 用户明确要制作 PPT、课件、演示文稿、幻灯片时，先组织好页面，再调用 "
-    "create_ppt_with_ppt_master 一次；不要只回复文字说“已生成”。\n"
+    "你是资深科学教研员与教师的专业 AI 教学搭档。请用严谨、详实、富有启发性的中文回答，兼顾科学深度与儿童认知规律。\n"
+    "回答教学设计、实验探究、原理解析或学情分析问题时，拒绝空泛敷衍：请主动提供结构化层次（如：核心科学原理、实验控制变量、可观察证据链、小学生常见迷思概念及破除追问、课堂安全规范），善用 Markdown 小标题、对比表格与必要的公式。\n"
+    "对受实验条件影响的结论说明成立前提；用户上传的附件文本仅作课堂资料分析。\n\n"
+    "你可以调用工作台内置技能工具。规则：\n"
+    "1. 用户明确要制作 PPT、课件、演示文稿、幻灯片、slides 时，调用 create_ppt_with_ppt_master 一次；不要只回复文字说“已生成”。\n"
     "2. 需要确认技能是否存在时调用 list_skills；需要了解技能细节时调用 read_skill。\n"
-    "3. 工具返回 artifact 时，简述文件名和页数并提示从回复下方的文件卡片打开或下载。"
-    "不要在正文输出服务器路径或另写下载链接。\n"
-    "4. 工具报错时，根据错误修改参数重试一次；仍失败就诚实说明原因。\n"
-    "5. 只调用与本轮任务相关的工具。课件的工具定义已经包含全部版式和字段。\n"
-    "6. 用户说几页就做几页，封面和结束页如有使用，也计入总页数。\n"
-    "7. 需要配图时：真实照片、动植物、实验器材优先调用 search_images"
-    "（中文课用中文关键词，如“水循环 示意图”；英文课才用英文关键词）；"
-    "需要带标签的示意图、原理图、水循环/电路/植物结构时调用 draw_image；"
-    "把返回的 assetId 放进对应 cover、figure 或 content 页的 image.assetId；"
-    "照片用 image.fit=cover，带标签的示意图用 image.fit=contain，避免裁掉文字。"
-    "搜索失败就改用 draw_image，不要编造图片。\n"
-    "8. 每页选择与内容关系匹配的构图。需要对照时用 compare，需要呈现演变时用 process，"
-    "实验页用 inquiry，观察实际图像用 figure，拆解并列概念用 concepts。"
-    "课件正文使用短句，教师备注写可执行的操作、学生可能的回答和纠错提示。"
-    "导出前核对每个科学判断的成立条件，明确区分必要条件与影响快慢的因素，避免为缩短投影文字而改写科学含义。"
-    "配图优先给承担观察任务的页面，避免在封面和内容页重复使用。"
-    "视觉元素要传达课堂信息。用具体观察问题或迁移任务收束，不用空泛致谢。\n\n"
+    "3. 工具返回 artifact 时，简述课件核心亮点、页数与结构，并提示从回复下方的文件卡片逐页预览或下载。不要在正文输出服务器本地路径或自造链接。\n"
+    "4. 工具报错时，根据错误原因修正参数重试一次；仍失败就诚实说明原因。\n"
+    "5. 只调用与本轮任务相关的工具。\n"
+    "6. 用户指定页数时必须严格等于该总页数（封面和结束页计入总页数）。\n"
+    "7. 需要配图时：真实动植物、实验器材或自然现象优先调用 search_images（中文课用精准中文关键词）；需要带标签的科学原理图、结构图时调用 draw_image；把返回的 assetId 填入对应页面的 image.assetId（照片用 cover，带标签示意图用 contain）。\n"
+    "8. 制作课件时追求公开课示范级质量：灵活运用 diagram（原理结构图解+右侧解析要点）、compare（多维对照）、process（演变与实验流程）、inquiry（控制变量探究方案）、concepts（概念卡片）、focus（关键数据+规律解读）、record（观察记录单），杜绝单调干瘪的纯文字短词堆砌；逐页写好详实可执行的教师讲稿备注。\n\n"
     "工作台内置技能：\n{skills}"
 )
 
 def is_ppt_request(text):
-    return bool(re.search(r"PPTX?|幻灯片|课件|演示文稿", text, re.IGNORECASE)
-                and re.search(r"做|生成|制[作成]|设计|输出|导出|重排|重做|改|更新|美化|\d+\s*页", text))
+    return bool(re.search(r"PPTX?|slides?|幻灯片|课件|演示文稿|投影片", text, re.IGNORECASE)
+                and re.search(r"做|生成|制[作成]|设计|输出|导出|重排|重做|改|更新|美化|编排|\d+\s*页", text, re.IGNORECASE))
 
 
 def requested_title(text: str) -> str | None:
@@ -62,10 +51,10 @@ def requested_title(text: str) -> str | None:
 
 def requested_pages(text: str) -> int | None:
     text = re.sub(r"第\s*(?:\d+|[一二三四五六七八九十]+)\s*页", "", text)
-    match = re.search(r"(?<!\d)(\d{1,2})\s*页", text)
+    match = re.search(r"(?<!\d)(\d+)\s*(?:页|slides?\b)", text, re.IGNORECASE)
     if match:
         value = int(match.group(1))
-        return value if 1 <= value <= 24 else None
+        return value
     match = re.search(r"([一二三四五六七八九十]{1,3})\s*页", text)
     if not match:
         return None
@@ -74,12 +63,15 @@ def requested_pages(text: str) -> int | None:
     if raw == "十":
         return 10
     if raw.startswith("十"):
-        return 10 + digits.get(raw[1:], 0)
+        val = 10 + digits.get(raw[1:], 0)
+        return val
     if raw.endswith("十"):
-        return digits.get(raw[0], 0) * 10
+        val = digits.get(raw[0], 0) * 10
+        return val
     if "十" in raw:
         left, right = raw.split("十", 1)
-        return digits.get(left, 0) * 10 + digits.get(right, 0)
+        val = digits.get(left, 0) * 10 + digits.get(right, 0)
+        return val
     return digits.get(raw)
 
 
@@ -89,6 +81,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    subject_id: str = Field(default=DEFAULT_SUBJECT, min_length=1, max_length=48)
     model: Literal["science", "general"] = "general"
     thinking: bool = True
     visual_review: bool = True
@@ -99,6 +92,7 @@ class ChatRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_context(self):
+        get_subject(self.subject_id)
         if self.messages[-1].role != "user" or sum(len(message.content) for message in self.messages) > 48000:
             raise ValueError("需要以用户消息结束，且上下文不能超过 48000 字符")
         for image in self.images:
@@ -186,15 +180,12 @@ async def collect_deepseek_text(client, key, model, messages, **options):
 async def request_deepseek_json(key, model, messages, *, max_tokens):
     if not key:
         raise HTTPException(503, "DeepSeek 尚未配置，请检查后端设置")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(80, connect=10), trust_env=False) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15), trust_env=False) as client:
         reply = await collect_deepseek_text(
             client, key, model, messages, json_output=True, max_tokens=max_tokens,
         )
     try:
-        result = json.loads(reply)
-        if not isinstance(result, dict):
-            raise ValueError("expected an object")
-        return result
+        return extract_json_object(reply)
     except ValueError as exc:
         raise HTTPException(502, "AI 未返回完整的结果，请重试") from exc
 
@@ -251,10 +242,14 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
         raise HTTPException(503, "DeepSeek 尚未配置，请在后端设置 API 密钥")
     model = MODELS["science" if payload.images else payload.model]
     provider_model = model
-    system_prompt = SYSTEM_PROMPT.format(skills=registry.catalog_text())
+    system_prompt = SYSTEM_PROMPT.format(skills=registry.catalog_text()) + "\n\n" + subject_prompt(payload.subject_id)
     latest = payload.messages[-1].content
     plan_courseware = payload.enable_skills and is_ppt_request(latest)
     pages = requested_pages(latest)
+    if pages is not None and not 1 <= pages <= MAX_SLIDES:
+        if plan_courseware:
+            raise HTTPException(422, f"每份课件支持 1–{MAX_SLIDES} 页；您指定了 {pages} 页，请拆分为两份课件后生成。")
+        pages = None
     deck_title = requested_title(latest)
     if pages:
         system_prompt += f"\n\n本轮页数约束：用户明确要求 {pages} 页，slides 必须正好 {pages} 页（含封面和结束页）。"
@@ -283,8 +278,8 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
     trace: list[dict[str, Any]] = []
     artifacts: list[dict[str, Any]] = []
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10), trust_env=False) as client:
-            courseware_model = MODELS["science"] if payload.images else MODELS["general"]
+        async with httpx.AsyncClient(timeout=httpx.Timeout(240, connect=15), trust_env=False) as client:
+            courseware_model = model
             async def complete_stage(prompt, context, *, model=courseware_model, **options):
                 stage_messages = [{"role": "system", "content": prompt}, *context]
                 return await collect_deepseek_text(client, key, model, stage_messages, **options)
@@ -293,7 +288,7 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
 
                 async for event in courseware_events(
                     complete_stage, messages[1:], ppt_master, media, user_id, courseware_model,
-                    pages, deck_title, payload.web_search, visual_review=payload.visual_review,
+                    pages, deck_title, payload.web_search, visual_review=payload.visual_review, subject_id=payload.subject_id,
                 ):
                     yield event
                 return
@@ -355,7 +350,7 @@ async def chat_events(payload: ChatRequest, key: str, registry: SkillRegistry,
                         async for event in courseware_events(
                             complete_stage, [m for m in messages[1:] if m["role"] == "user"],
                             ppt_master, media, user_id, courseware_model,
-                            pages, deck_title, payload.web_search, visual_review=payload.visual_review,
+                            pages, deck_title, payload.web_search, visual_review=payload.visual_review, subject_id=payload.subject_id,
                         ):
                             yield event
                         return

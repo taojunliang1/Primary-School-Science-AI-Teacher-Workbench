@@ -54,6 +54,30 @@ def test_requested_pages_reads_arabic_and_chinese_numbers():
     assert requested_pages("第 2 页配图，共 8 页") == 8
     assert requested_pages("第二页配图") is None
     assert requested_pages("帮我做个课件") is None
+    assert requested_pages("制作100页课件") == 100
+    assert requested_pages("制作三十一页课件") == 31
+    assert requested_pages("制作30 slides PPT") == 30
+
+
+def test_oversized_courseware_reports_limit_before_model_call():
+    import asyncio
+    from fastapi import HTTPException
+    from backend.chat import ChatRequest, chat_events
+
+    class Registry:
+        def catalog_text(self):
+            return ""
+
+    async def run():
+        payload = ChatRequest(messages=[{"role": "user", "content": "制作100页PPT"}])
+        with pytest.raises(HTTPException) as error:
+            async for _ in chat_events(payload, "test-key", Registry(), None, None, 1):
+                pytest.fail("Out-of-range page counts must fail before generation")
+        assert error.value.status_code == 422
+        assert "100" in error.value.detail
+        assert "30" in error.value.detail
+
+    asyncio.run(run())
 
 
 def test_requested_title_reads_book_title():

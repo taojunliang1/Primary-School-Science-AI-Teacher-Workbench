@@ -86,7 +86,10 @@ def _table(shapes, node):
     columns = list(node)
     table = shapes.add_table(4, len(columns), *geometry).table
     table.first_row = table.horz_banding = False
+    row_heights = [float(value) for value in a.get("row-heights", "").split(",") if value]
     for row_index, row in enumerate(table.rows):
+        if row_heights:
+            row.height = px(row_heights[row_index])
         for col_index, column in enumerate(columns):
             cell = table.cell(row_index, col_index)
             cell.fill.solid()
@@ -108,9 +111,20 @@ def _table(shapes, node):
             if row_index <= 1:
                 value = column.get("label" if row_index == 0 else "detail", "")
                 if value:
-                    run = cell.text_frame.paragraphs[0].add_run()
-                    run.text = value
-                    _font(run, 23 if row_index == 0 else 19, a["ink"], bold=row_index == 0)
+                    field = "label" if row_index == 0 else "detail"
+                    size = float(column.get(f"{field}-size", 22 if row_index == 0 else 18))
+                    leading = float(column.get(f"{field}-leading", size * 1.32))
+                    lines = [part.text or "" for part in column
+                             if part.tag.rsplit("}", 1)[-1] == f"{field}-line"]
+                    cell.text_frame.word_wrap = not bool(lines)
+                    for line_index, text in enumerate(lines or [value]):
+                        paragraph = (cell.text_frame.paragraphs[0] if line_index == 0
+                                     else cell.text_frame.add_paragraph())
+                        paragraph.space_before = paragraph.space_after = Pt(0)
+                        paragraph.line_spacing = Pt(leading * .75)
+                        run = paragraph.add_run()
+                        run.text = text
+                        _font(run, size, a["ink"], bold=row_index == 0)
 
 
 def _path_points(path):

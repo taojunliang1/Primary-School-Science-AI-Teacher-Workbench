@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from .courseware import extract_json_object
 from .skill_runtime.render_preview import render_pages
+from .skill_runtime.ppt_master import MAX_SLIDES
 
 log = logging.getLogger(__name__)
 VISION_PROMPT = """
@@ -28,15 +30,15 @@ severity 只能为 major 或 minor，无问题时 pages 为空数组。
 
 
 class Finding(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    page: int = Field(ge=1, le=24)
+    model_config = ConfigDict(extra="ignore")
+    page: int = Field(ge=1, le=MAX_SLIDES, strict=True)
     severity: Literal["major", "minor"]
     issue: str = Field(min_length=1, max_length=300)
     fix: str = Field(min_length=1, max_length=300)
 
 
 class Review(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     pages: list[Finding] = Field(max_length=12)
 
 
@@ -55,9 +57,38 @@ def take_budget(root, user_id):
 
 def sample_pages(draft):
     slides = draft["slides"]
-    priorities = [i for i, s in enumerate(slides, 1) if i > 1 and
-                  s.get("layout") in {"diagram", "record", "compare", "inquiry", "process", "figure"}]
-    return list(dict.fromkeys([1, *priorities, *range(2, len(slides) + 1)]))[:4]
+    if len(slides) <= 4:
+        return list(range(1, len(slides) + 1))
+    picked = [1]
+    # Cover the beginning, middle and end instead of inspecting only early pages.
+    remaining = list(range(2, len(slides) + 1))
+    inspected_layouts = set()
+    risk = {"record": 6, "diagram": 5, "compare": 3, "inquiry": 2, "process": 1, "figure": 1}
+    for group in range(3):
+        chunk = remaining[group * len(remaining) // 3:(group + 1) * len(remaining) // 3]
+        def priority(number):
+            layout = slides[number - 1].get("layout")
+            return risk.get(layout, 0) - (3 if layout in inspected_layouts else 0)
+        highest = max(map(priority, chunk))
+        candidates = [n for n in chunk if priority(n) == highest]
+        number = candidates[len(candidates) // 2]
+        picked.append(number)
+        inspected_layouts.add(slides[number - 1].get("layout"))
+    return sorted(picked)
+
+
+def parse_review(raw, pages):
+    parsed = extract_json_object(raw)
+    aliases = {"high": "major", "critical": "major", "严重": "major", "low": "minor", "轻微": "minor"}
+    if isinstance(parsed.get("pages"), list):
+        for entry in parsed["pages"]:
+            if isinstance(entry, dict) and isinstance(entry.get("severity"), str):
+                severity = entry["severity"].strip().lower()
+                entry["severity"] = aliases.get(severity, severity)
+    report = Review.model_validate(parsed)
+    if any(item.page not in pages for item in report.pages):
+        raise ValueError("review referenced an unsampled slide")
+    return report
 
 
 async def review_export(complete, draft, result, ppt_master, user_id, original, plan, photo_sources):
@@ -77,10 +108,20 @@ async def review_export(complete, draft, result, ppt_master, user_id, original, 
                 {"type": "text", "text": f"本次只检查页码 {pages}，图片按此顺序。"},
                 *({"type": "image_url", "image_url": {"url": image}} for image in images)
             ]}]
-            raw = await complete(VISION_PROMPT, context, model="deepseek-flash", json_output=True, max_tokens=2400)
-            review = Review.model_validate_json(raw)
-            if any(item.page not in pages for item in review.pages):
-                raise ValueError("review referenced an unsampled slide")
+            review = None
+            for format_attempt in range(2):
+                if format_attempt and not await run_in_threadpool(take_budget, ppt_master.artifact_dir, user_id):
+                    raise ValueError("visual retry quota exhausted")
+                instruction = VISION_PROMPT
+                if format_attempt:
+                    instruction += "\n前次响应无法按约定解析。请重新根据图片，仅返回合法 JSON，所有问题限定于本次提供的页码，严格包含 page、severity、issue、fix。"
+                raw = await complete(instruction, context, model="deepseek-flash", json_output=True, max_tokens=3200)
+                try:
+                    review = parse_review(raw, pages)
+                    break
+                except (ValueError, ValidationError):
+                    if format_attempt:
+                        raise
             findings = [item.model_dump() for item in review.pages]
             report["rounds"].append({"findings": findings})
             log.info("Courseware visual review sampled=%s round=%s findings=%s", pages, round_index+1, len(findings))

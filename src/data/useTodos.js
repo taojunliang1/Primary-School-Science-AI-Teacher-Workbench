@@ -6,6 +6,9 @@ const tokenKey = 'science-workbench-session-v1'
 const legacyKey = 'science-workbench-demo-todos-v1'
 const priorities = ['normal', 'high', 'low']
 
+// 临时关闭登录弹窗开关：后续功能完善后改为 true（并在 .env 设置 AUTO_LOGIN=false）即可恢复登录界面
+export const LOGIN_DIALOG_ENABLED = false
+
 function readLegacy() {
   try {
     const saved = JSON.parse(localStorage.getItem(legacyKey))
@@ -24,6 +27,7 @@ function readLegacy() {
 }
 
 export function useTodos(selectedDate, today) {
+  const loginRequired = ref(LOGIN_DIALOG_ENABLED)
   const teacher = ref(null)
   const credentials = reactive({ username: 'teacher', password: '' })
   const loginError = ref('')
@@ -69,6 +73,10 @@ export function useTodos(selectedDate, today) {
 
   function sessionExpired(error, requestToken) {
     if (error.response?.status !== 401 || token !== requestToken) return false
+    if (!loginRequired.value) {
+      void restoreSession()
+      return true
+    }
     logout()
     loginError.value = '登录已失效，请重新登录。'
     return true
@@ -91,14 +99,39 @@ export function useTodos(selectedDate, today) {
     }
   }
 
-  onMounted(async () => {
-    try { token = sessionStorage.getItem(tokenKey) || '' } catch { /* browser storage unavailable */ }
+  async function restoreSession() {
+    restoringSession.value = true
+    loginError.value = ''
+    let savedToken = ''
+    try { savedToken = sessionStorage.getItem(tokenKey) || '' } catch { /* storage unavailable */ }
     try {
-      if (token) adoptAccount(await todoApi.me(token))
+      if (savedToken) {
+        try {
+          const user = await todoApi.me(savedToken)
+          token = savedToken
+          adoptAccount(user)
+          return
+        } catch (error) {
+          if (error.response?.status !== 401) throw error
+          try { sessionStorage.removeItem(tokenKey) } catch { /* storage unavailable */ }
+        }
+      }
+      if (!loginRequired.value) {
+        const result = await todoApi.devSession()
+        token = result.access_token
+        try { sessionStorage.setItem(tokenKey, token) } catch { /* session remains in memory */ }
+        adoptAccount(result.user)
+      }
     } catch (error) {
-      if (!sessionExpired(error, token)) loginError.value = apiMessage(error)
+      token = ''
+      teacher.value = null
+      if (error.response?.status === 401) {
+        loginRequired.value = true
+        loginError.value = '请输入教师账号登录后继续。'
+      } else loginError.value = apiMessage(error)
     } finally { restoringSession.value = false }
-  })
+  }
+  onMounted(restoreSession)
 
   watch([selectedDate, today, teacher], refresh)
 
@@ -176,7 +209,7 @@ export function useTodos(selectedDate, today) {
 
   return {
     getChatToken: () => token,
-    teacher, credentials, restoringSession, signingIn, loginError, listError, loading, busy, refresh, login, logout,
+    teacher, credentials, loginRequired, restoringSession, signingIn, loginError, listError, loading, busy, refresh, login, logout, retrySession: restoreSession,
     todoInput, todoPriority, todayPendingCount, visibleTodos, completedCount, pendingCount, progress,
     legacyCount: computed(() => importAcknowledged.value ? 0 : legacy.length), importLegacy,
     addTodo, editTodo,

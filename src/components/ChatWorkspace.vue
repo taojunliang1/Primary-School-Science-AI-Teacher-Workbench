@@ -12,6 +12,7 @@ import { chatPrompts } from '../data/chatPrompts'
 import { artifactReferencePattern, fetchChatSkills, lookupChatArtifacts, requestChatReply } from '../data/chatApi'
 import { apiMessage } from '../data/todoApi'
 import { loadChatState, saveChatState } from '../data/chatStorage'
+import { defaultSubjectId, fetchSubjects, subjectName } from '../data/subjectsApi'
 import '../chat-workspace.css'
 
 const props = defineProps({
@@ -24,8 +25,8 @@ const emit = defineEmits(['insert-into-slides', 'prompt-consumed'])
 const promptIcons = { Reading, Sunny, Connection, DataAnalysis, Files }
 const models = [{ id: 'general', name: 'DeepSeek V4 Pro' }, { id: 'science', name: 'DeepSeek Flash' }]
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-const fileExtensions = /\.(?:jpe?g|png|webp|gif|pdf|docx|txt|csv|xlsx)$/i
-const accept = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.docx,.txt,.csv,.xlsx'
+const fileExtensions = /\.(?:jpe?g|png|webp|gif|pdf|docx|txt|csv)$/i
+const accept = '.jpg,.jpeg,.png,.webp,.gif,.pdf,.docx,.txt,.csv'
 const defaultTitle = '新对话'
 const id = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)
 const sessions = ref([])
@@ -35,6 +36,15 @@ const mobileHistoryOpen = ref(false)
 const loading = ref(true)
 const storageProblem = ref(false)
 const skillStatus = ref({ ready: false, checked: false })
+const subjects = ref([])
+const subjectProblem = ref(false)
+const currentSubjectName = computed(() => subjectName(subjects.value, active.value?.subjectId || defaultSubjectId))
+const visiblePrompts = computed(() => active.value?.subjectId === 'middle-physics' ? [
+  { id: 'circuit', icon: 'Connection', category: '电路探究', title: '用证据区分串联与并联', text: '请设计八年级低压电池串并联电路探究，让学生通过断开一个支路观察另一只灯泡，说明控制条件、记录表与安全注意事项。' },
+  { id: 'misconception', icon: 'Reading', category: '概念辨析', title: '电流会被灯泡用完吗？', text: '如何用初中生能够理解的方式纠正“电流被灯泡用完”的想法？给出追问与可操作的低压电路验证方法，避免短路。' },
+  { id: 'variables', icon: 'DataAnalysis', category: '证据分析', title: '从实验数据形成结论', text: '请给出初中物理实验中区分测量值、假设和结论的教学案例。若用演示数据，请明确标记为假设示例。' },
+  { id: 'rubric', icon: 'Files', category: '课堂评价', title: '让评价聚焦探究过程', text: '请为八年级串并联电路探究提出可观察的评价维度，包括连接规范、控制变量、记录证据与解释，避免根据学生特征做推断。' },
+] : chatPrompts)
 const drafts = reactive({})
 const jobs = reactive(new Map())
 const messageScroll = ref(null)
@@ -83,7 +93,7 @@ watch(referenceKey, async (key, _previous, onCleanup) => {
   }
 })
 const canSend = computed(() => !!props.accountId && !pending.value && (
-  Boolean(draft.value?.text.trim()) || draft.value?.attachments.some(item => item.image)
+  Boolean(draft.value?.text.trim()) || draft.value?.attachments.some(item => item.image || /\.(pdf|docx|txt|csv)$/i.test(item.name || ''))
 ))
 
 const historyGroups = computed(() => {
@@ -142,7 +152,7 @@ function selectSession(sessionId) {
 }
 
 function newSession() {
-  const session = { id: id(), title: defaultTitle, customTitle: false, model: 'general', thinking: true, visualReview: true, updatedAt: Date.now(), messages: [] }
+  const session = { id: id(), title: defaultTitle, customTitle: false, subjectId: active.value?.subjectId || defaultSubjectId, model: 'general', thinking: true, visualReview: true, updatedAt: Date.now(), messages: [] }
   sessions.value.unshift(session)
   query.value = ''
   selectSession(session.id)
@@ -152,6 +162,7 @@ watch([() => props.promptRequest, loading], ([request, restoring]) => {
   if (!request || restoring) return
   if (active.value?.messages.length || draft.value?.text || draft.value?.attachments.length) newSession()
   active.value.model = request.model || 'general'
+  if (request.subjectId) active.value.subjectId = request.subjectId
   draft.value.text = request.text
   emit('prompt-consumed')
   nextTick(() => composer.value?.focus())
@@ -161,7 +172,7 @@ onMounted(async () => {
   try {
     const saved = await loadChatState(storageScope)
     if (Array.isArray(saved?.sessions)) {
-      sessions.value = saved.sessions
+      sessions.value = saved.sessions.map(session => ({ ...session, subjectId: session.subjectId || defaultSubjectId }))
       const initial = sessions.value.find(item => item.id === saved.activeId) || sessions.value[0]
       if (initial) selectSession(initial.id)
     }
@@ -171,7 +182,31 @@ onMounted(async () => {
   persist()
   void scrollToEnd()
   void loadSkillStatus()
+  void loadSubjects()
 })
+
+async function loadSubjects() {
+  const token = props.getToken()
+  try {
+    const data = await fetchSubjects(token)
+    if (token !== props.getToken()) return
+    subjects.value = data
+    subjectProblem.value = false
+  } catch { subjectProblem.value = true }
+}
+
+async function changeSubject(subjectId) {
+  if (!active.value || pending.value || active.value.subjectId === subjectId) return
+  const account = props.accountId, session = active.value
+  if (active.value.messages.length) {
+    try { await ElMessageBox.confirm('切换学科会新建一个对话，当前历史和输入草稿会保留。', '切换教学学科', { confirmButtonText: '新建并切换', cancelButtonText: '继续当前对话' }) }
+    catch { return }
+    if (account !== props.accountId || session !== active.value) return
+    newSession()
+  }
+  active.value.subjectId = subjectId
+  persist()
+}
 
 async function loadSkillStatus() {
   const token = props.accountId && props.getToken()
@@ -241,14 +276,14 @@ function addFiles(event) {
   if (!draft.value) return
   let rejected = false
   for (const file of files) {
-    if (!fileExtensions.test(file.name) || file.size > 10 * 1024 * 1024 || draft.value.attachments.length >= 4) {
+    const image = imageTypes.includes(file.type) || (!file.type && /\.(jpe?g|png|webp|gif)$/i.test(file.name))
+    if (!fileExtensions.test(file.name) || file.size > (image ? 10 : 5) * 1024 * 1024 || draft.value.attachments.length >= 4) {
       rejected = true
       continue
     }
-    const image = imageTypes.includes(file.type) || (!file.type && /\.(jpe?g|png|webp|gif)$/i.test(file.name))
     draft.value.attachments.push({ id: id(), file, name: file.name, image })
   }
-  if (rejected) ElMessage.warning('每条消息最多 4 个附件，每个不超过 10 MB。支持常见图片、PDF、DOCX、TXT、CSV 和 XLSX。')
+  if (rejected) ElMessage.warning('每条消息最多 4 个附件。图片每个最多 10 MB，PDF、DOCX、TXT、CSV 每个最多 5 MB；Excel 请先导出 CSV。')
 }
 
 function removeAttachment(attachmentId) {
@@ -275,8 +310,9 @@ async function generate(session, target) {
   try {
     const result = await requestChatReply({
       thinking: session.thinking !== false, visualReview: session.visualReview !== false,
-      messages, model, token, signal: controller.signal, webSearch: !!session.webSearch,
+      messages, model, subjectId: session.subjectId || defaultSubjectId, token, signal: controller.signal, webSearch: !!session.webSearch,
       onEvent(event) {
+        if (event.type === 'warning') ElMessage.warning(event.message)
         if (event.type === 'delta') job.text += event.text
         if (event.type === 'tool_phase') job.text = ''
         if (event.type === 'tool_start') job.status = event.label
@@ -312,7 +348,7 @@ function send() {
   if (!session || !canSend.value) return
   const attachments = draft.value.attachments
 
-  const text = draft.value.text.trim() || '请分析我附上的图片。'
+  const text = draft.value.text.trim() || (attachments.some(item => item.image) ? '请深入分析我附上的图片。' : '请阅读并深入分析我附上的教学文档资料，提炼核心科学知识点与教学建议。')
   if (!session.messages.length && !session.customTitle) session.title = Array.from(text.replace(/\s+/g, ' ') || attachments[0]?.name || defaultTitle).slice(0, 28).join('')
   session.messages.push({ id: id(), role: 'user', text, attachments })
   session.updatedAt = Date.now()
@@ -393,11 +429,15 @@ function insertIntoSlides(message) {
       <header class="chat-header">
         <button type="button" class="chat-icon-button chat-mobile-toggle" aria-label="打开历史会话" :aria-expanded="mobileHistoryOpen" @click="mobileHistoryOpen = !mobileHistoryOpen"><el-icon><Menu /></el-icon></button>
         <div class="chat-heading">
-          <span>科学助手</span>
+          <span>{{ currentSubjectName }} · 教学助手</span>
           <h1 :title="active?.title">{{ active?.title || defaultTitle }}</h1>
         </div>
         <span class="chat-demo-badge">DeepSeek · 技能</span>
         <div v-if="active" class="chat-header-actions">
+          <el-select :model-value="active.subjectId || defaultSubjectId" class="chat-subject" aria-label="对话教学学科" :disabled="!!pending" @change="changeSubject">
+            <el-option v-if="!subjects.length" :value="active.subjectId || defaultSubjectId" :label="currentSubjectName" />
+            <el-option v-for="subject in subjects" :key="subject.id" :label="subject.name" :value="subject.id" />
+          </el-select>
           <el-select v-model="active.model" class="chat-model" aria-label="选择 DeepSeek 模型" :disabled="!!pending" @change="persist">
             <el-option v-for="model in models" :key="model.id" :label="model.name" :value="model.id" />
           </el-select>
@@ -407,6 +447,8 @@ function insertIntoSlides(message) {
         </div>
       </header>
 
+      <el-alert v-if="subjectProblem" title="学科目录未载入，当前学科仍可使用。" type="warning" :closable="false"><el-button text @click="loadSubjects">重试载入</el-button></el-alert>
+
       <el-scrollbar ref="messageScroll" class="chat-messages" :class="{ 'is-empty': !active?.messages.length }">
         <div v-if="loading" class="chat-loading" role="status">正在读取会话…</div>
         <section v-else-if="!active?.messages.length" class="chat-welcome">
@@ -414,12 +456,12 @@ function insertIntoSlides(message) {
             <span class="chat-welcome-mark" aria-hidden="true">
               <svg viewBox="0 0 48 48" fill="none"><ellipse cx="24" cy="24" rx="19" ry="7.5"/><ellipse cx="24" cy="24" rx="19" ry="7.5" transform="rotate(60 24 24)"/><ellipse cx="24" cy="24" rx="19" ry="7.5" transform="rotate(120 24 24)"/><circle cx="24" cy="24" r="3" fill="currentColor" stroke="none"/></svg>
             </span>
-            <p>小学科学 · AI 对话</p>
+            <p>{{ currentSubjectName }} · AI 对话</p>
             <h2>您好，{{ props.teacherName }}。今天想探讨哪个科学课题？</h2>
             <div>从一个科学问题出发，试试课堂设计、现象解释或实验图解。</div>
           </div>
           <div class="chat-prompt-grid" aria-label="科学快捷提问">
-            <button v-for="prompt in chatPrompts" :key="prompt.id" type="button" class="chat-prompt-card" @click="usePrompt(prompt.text, true)">
+            <button v-for="prompt in visiblePrompts" :key="prompt.id" type="button" class="chat-prompt-card" @click="usePrompt(prompt.text, true)">
               <span class="chat-prompt-meta"><el-icon><component :is="promptIcons[prompt.icon]" /></el-icon>{{ prompt.category }}</span>
               <strong>{{ prompt.title }}</strong>
               <span class="chat-prompt-text">{{ prompt.text }}</span>
@@ -481,7 +523,7 @@ function insertIntoSlides(message) {
             <button type="button" class="chat-tool" @click="cameraInput?.click()"><el-icon><Camera /></el-icon><span>拍照 / 图片</span></button>
             <el-dropdown trigger="click" @command="usePrompt($event)">
               <button type="button" class="chat-tool"><span class="chat-slash" aria-hidden="true">/</span><span>快捷指令</span></button>
-              <template #dropdown><el-dropdown-menu><el-dropdown-item v-for="prompt in chatPrompts" :key="prompt.id" :command="prompt.text">{{ prompt.title }}</el-dropdown-item></el-dropdown-menu></template>
+              <template #dropdown><el-dropdown-menu><el-dropdown-item v-for="prompt in visiblePrompts" :key="prompt.id" :command="prompt.text">{{ prompt.title }}</el-dropdown-item></el-dropdown-menu></template>
             </el-dropdown>
             <el-checkbox v-if="active" :model-value="active.thinking !== false" :disabled="!!pending" @change="active.thinking = $event; persist()" title="回答前深入分析；关闭可更快得到回复">深度思考</el-checkbox>
             <el-checkbox v-if="active" :model-value="active.visualReview !== false" :disabled="!!pending" @change="active.visualReview = $event; persist()" title="导出后抽查画面并修订，会增加等待时间与模型用量">课件画面复审</el-checkbox>
@@ -507,7 +549,7 @@ function insertIntoSlides(message) {
             <el-button v-else class="chat-send" type="primary" :icon="Position" :disabled="!canSend" @click="send">发送</el-button>
           </div>
         </div>
-        <p class="chat-disclaimer">对话文字和本条消息的图片会发送给 DeepSeek。Flash 支持读图，其他附件仅在本地预览。联网搜索按 DeepSeek 用量计费。</p>
+        <p class="chat-disclaimer">对话文字、图片及文档提取文字会发送给 DeepSeek。长文档仅发送部分摘录，并提示范围。联网搜索按 DeepSeek 用量计费。</p>
       </footer>
     </el-container>
   </el-container>

@@ -6,12 +6,11 @@ from secrets import token_urlsafe
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from sqlalchemy import MetaData, Table, inspect, select
 
-from backend.config import ROOT, Settings
+from backend.config import ROOT
 from backend.database import make_engine
 from backend.main import create_app, password_hash
-from backend.models import CoursewareProject, LessonUnit, User
 from backend.skill_runtime.ppt_master import PptMasterService
 from backend.tests.test_prep import DECK, LESSON, LESSONS, prep_server
 
@@ -91,27 +90,38 @@ def test_upgrade_preserves_only_traceable_revision_and_downgrade_keeps_head(tmp_
     command.upgrade(config, "0003")
     engine = make_engine(url)
     password = token_urlsafe(24)
-    with Session(engine) as db:
-        user = User(username="before_upgrade", name="示例", password_hash=password_hash.hash(password))
-        db.add(user)
-        db.flush()
-        lesson = LessonUnit(user_id=user.id, **LESSON, objectives="", materials="")
-        db.add(lesson)
-        db.flush()
-        lesson_id = lesson.id
-        db.add(CoursewareProject(lesson_id=lesson_id, slides_json=DECK, artifact_id="a"*32,
-                                 revision=7, slide_count=2))
-        db.commit()
+    # A historical migration fixture must use its actual schema, never today's
+    # ORM (which may require columns that were introduced in later revisions).
+    metadata = MetaData()
+    users = Table("users", metadata, autoload_with=engine)
+    lessons = Table("lesson_units", metadata, autoload_with=engine)
+    projects = Table("courseware_projects", metadata, autoload_with=engine)
+    with engine.begin() as connection:
+        user_id = connection.execute(users.insert().values(
+            username="before_upgrade", name="示例", password_hash=password_hash.hash(password)
+        )).inserted_primary_key[0]
+        lesson_id = connection.execute(lessons.insert().values(
+            user_id=user_id, **LESSON, objectives="", materials=""
+        )).inserted_primary_key[0]
+        project_id = connection.execute(projects.insert().values(
+            lesson_id=lesson_id, slides_json=DECK, artifact_id="a"*32,
+            revision=7, slide_count=2
+        )).inserted_primary_key[0]
     command.upgrade(config, "0004")
-    with TestClient(create_app(Settings(url, token_urlsafe(48), serve_frontend=False))) as client:
-        token = client.post("/api/v1/auth/login", json={"username": "before_upgrade", "password": password}).json()
-        headers = {"Authorization": "Bearer " + token["access_token"]}
-        versions = f"{LESSONS}/{lesson_id}/versions"
-        assert [v["revision"] for v in client.get(versions, headers=headers).json()] == [7]
-        assert client.get(versions + "/7", headers=headers).json()["deck"] == DECK
-        assert client.get(versions + "/6", headers=headers).status_code == 404
+    versions = Table("courseware_versions", MetaData(), autoload_with=engine)
+    with engine.connect() as connection:
+        history = connection.execute(select(versions).where(
+            versions.c.project_id == project_id)).mappings().all()
+        assert [version["revision"] for version in history] == [7]
+        assert history[0]["slides_json"] == DECK
+        assert history[0]["artifact_id"] == "a"*32
+        assert history[0]["slide_count"] == 2
+        assert connection.execute(select(versions).where(
+            versions.c.project_id == project_id, versions.c.revision == 6)).first() is None
     command.downgrade(config, "0003")
-    with Session(engine) as db:
-        project = db.query(CoursewareProject).filter_by(lesson_id=lesson_id).one()
-        assert (project.revision, project.slides_json) == (7, DECK)
+    assert "courseware_versions" not in inspect(engine).get_table_names()
+    with engine.connect() as connection:
+        project = connection.execute(select(projects).where(
+            projects.c.lesson_id == lesson_id)).mappings().one()
+        assert (project["revision"], project["slides_json"], project["artifact_id"]) == (7, DECK, "a"*32)
     engine.dispose()

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from .chat import MODELS, request_deepseek_json
 from .skill_runtime.ppt_master import DeckSpecError, build_svg, parse_deck_spec
+from .subjects import DEFAULT_SUBJECT, subject_prompt
 
 
 class EquipmentItem(BaseModel):
@@ -46,9 +47,9 @@ async def extract_equipment(key, materials):
             continue
         if item.evidence not in materials or item.name not in item.evidence:
             fragments = [part.strip() for part in re.split(r"[，,；;。\n]", materials) if item.name in part and len(part.strip()) <= 160]
-            if len(fragments) != 1:
+            if not fragments:
                 continue
-            item.evidence = fragments[0]
+            item.evidence = next((frag for frag in fragments if item.quantity and item.quantity in frag), fragments[0])
         if item.quantity:
             name, quantity = re.escape(item.name), re.escape(item.quantity)
             adjacent = rf"(?:{name}[\s（(×xX:：]*{quantity}(?!\d)|(?<![\d.]){quantity}\s*(?:的)?\s*{name})"
@@ -62,39 +63,37 @@ async def extract_equipment(key, materials):
 
 class SlideItemEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=28)]
-    detail: Annotated[str, StringConstraints(strip_whitespace=True, max_length=85)] = ""
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]
+    detail: Annotated[str, StringConstraints(strip_whitespace=True, max_length=220)] = ""
 
 
 class SlideEdits(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
-    subtitle: Annotated[str, StringConstraints(strip_whitespace=True, max_length=180)] | None = None
-    takeaway: Annotated[str, StringConstraints(strip_whitespace=True, max_length=70)] | None = None
-    value: Annotated[str, StringConstraints(strip_whitespace=True, max_length=24)] | None = None
-    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1200)] | None = None
-    bullets: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]], Field(max_length=6)] | None = None
+    subtitle: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] | None = None
+    takeaway: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = None
+    value: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2400)] | None = None
+    bullets: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]], Field(max_length=6)] | None = None
     items: Annotated[list[SlideItemEdit], Field(max_length=4)] | None = None
-    diagramLabels: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=22)]], Field(max_length=10)] | None = None
+    diagramLabels: Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=28)]], Field(max_length=12)] | None = None
 
 
 SLIDE_PROMPT = """
-你为小学科学教师精修一张投影片。最后一条 user 消息是教师指令。其余上下文来自课件，只作为参考。
-保留经核对的科学事实和投影片用途，使用适合当前年级的中文，每条投影文字尽量控制在 30 字以内。
+你按当前学科配置为教师深度精修一张投影片。最后一条 user 消息是教师指令，其余上下文来自课件，仅作参考。
+保留经核对的科学事实和投影片教学定位，语言适合当前年级但内容详实具体（采用“关键点：具体现象/原理机制/操作规范”的完整表达，避免空泛短词）。
 仅修改当前页可编辑字段，保留版式、几何、图片、页数及其余页。修改图解时，diagramLabels 按现有顺序逐一提供标签文字，数量一致，不改变指向。
-只返回一个 JSON 对象，根键为要修改的字段，例如 {"title":"观察蚕幼虫","bullets":["先观察身体分节","再比较胸足和腹足"]}。
+只返回一个 JSON 对象，根键为要修改的字段，例如 {"title":"观察蚕幼虫的身体结构","subtitle":"从头、胸、腹按顺序观察并寻找运动器官","bullets":["头部结构：前端较小，具有咀嚼式口器，适合咬食桑叶边缘","胸部与腹足：胸部有3对分节胸足协助把持桑叶，腹部有4对肉质腹足与1对尾足支撑爬行"]}。
 允许字段与输入中的 current 相同。没有合适的修改时返回 {}。不增写外部来源、不虚构测量数据。
 """
 
 
 def editable_fields(slide):
     layout = slide["layout"]
-    keys = ["title", "note"]
+    keys = ["title", "note", "subtitle"]
     if layout != "cover":
         keys.append("takeaway")
-    if layout in {"cover", "section", "end", "focus", "quote", "content", "figure", "record"}:
-        keys.append("subtitle")
-    if layout in {"diagram", "content", "figure", "quote"}:
+    if layout in {"diagram", "content", "figure", "quote", "focus", "end"}:
         keys.append("bullets")
     if layout in {"compare", "process", "inquiry", "concepts", "record"}:
         keys.append("items")
@@ -106,7 +105,7 @@ def editable_fields(slide):
     return result
 
 
-async def suggest_slide(key, deck, page, instruction):
+async def suggest_slide(key, deck, page, instruction, *, subject_id=DEFAULT_SUBJECT):
     slides = deck["slides"]
     original = slides[page - 1]
     editable = editable_fields(original)
@@ -118,7 +117,7 @@ async def suggest_slide(key, deck, page, instruction):
     context = {"课件": deck["title"], "学段": deck.get("audience", ""), "页码": page,
                "版式": original["layout"], "current": editable, "相邻页": neighbors}
     raw = await request_deepseek_json(key, MODELS["general"], [
-        {"role": "system", "content": SLIDE_PROMPT},
+        {"role": "system", "content": SLIDE_PROMPT + "\n" + subject_prompt(subject_id)},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         {"role": "user", "content": instruction},
     ], max_tokens=4500)
@@ -141,7 +140,7 @@ async def suggest_slide(key, deck, page, instruction):
                      if line.startswith(("图解参考：", "配图来源：")) and line not in edits["note"]]
         if citations:
             suffix = "\n" + "\n".join(citations)
-            edits["note"] = edits["note"][:1200 - len(suffix)].rstrip() + suffix
+            edits["note"] = edits["note"][:2400 - len(suffix)].rstrip() + suffix
     candidate.update(edits)
     if candidate == original:
         raise HTTPException(422, "没有可应用的改写建议，请明确希望调整的内容")

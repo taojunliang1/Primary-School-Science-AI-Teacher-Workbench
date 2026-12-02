@@ -15,3 +15,8 @@ Thumbs.db
 __pycache__/
 .pytest_cache/
 *.sqlite3
+*.sql
+*.sql.gz
+*.dump
+*.bak
+!backend/migrations/**/*.sql

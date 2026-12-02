@@ -60,8 +60,9 @@ class Course(Record, TeacherOwned, Base):
 class LessonUnit(Record, TeacherOwned, Base):
     __tablename__ = "lesson_units"
     __table_args__ = (
-        UniqueConstraint("user_id", "grade", "semester", "title", name="uq_lesson_units_identity"),
+        UniqueConstraint("user_id", "subject_id", "grade", "semester", "title", name="uq_lesson_units_identity"),
     )
+    subject_id: Mapped[str] = mapped_column(String(48), default="primary-science", server_default="primary-science")
     grade: Mapped[str] = mapped_column(String(24))
     semester: Mapped[str] = mapped_column(String(40))
     title: Mapped[str] = mapped_column(String(80))
@@ -149,3 +150,23 @@ class LessonRubric(Base):
     revision: Mapped[int] = mapped_column(Integer)
     basis: Mapped[str] = mapped_column(String(64))
     criteria: Mapped[list] = mapped_column(JSON)
+
+
+class LessonDiagnosis(Record, TeacherOwned, Base):
+    __tablename__ = "lesson_diagnoses"
+    __table_args__ = (
+        Index("ix_lesson_diagnoses_lesson_created", "lesson_id", "created_at"),
+        CheckConstraint("status IN ('draft', 'confirmed')", name="status"),
+    )
+    lesson_id: Mapped[int] = mapped_column(ForeignKey("lesson_units.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    student_alias: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    rubric_revision: Mapped[int] = mapped_column(Integer)
+    basis: Mapped[str] = mapped_column(String(64))
+    criteria: Mapped[list] = mapped_column(JSON)
+    images: Mapped[list] = mapped_column(JSON)
+    storage_id: Mapped[str] = mapped_column(String(32), unique=True)
+    content: Mapped[dict] = mapped_column(JSON)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    appended_revision: Mapped[int | None] = mapped_column(Integer)

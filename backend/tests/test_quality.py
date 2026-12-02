@@ -119,3 +119,34 @@ def test_thinking_tool_round_truncation_and_image_routing(server, monkeypatch):
         "messages":[{"role":"user","content":"识别器材"}]})
     assert response.status_code==200
     assert history[0][0]=="deepseek-flash" and not history[0][2]["thinking"]
+
+def test_visual_sample_spans_long_deck_and_invalid_severity_is_not_downgraded():
+    from backend.visual_review import sample_pages, parse_review
+    deck = {"slides": [{"layout": "diagram"} for _ in range(30)]}
+    sampled = sample_pages(deck)
+    assert len(sampled) == 4 and sampled[0] == 1 and sampled[-1] >= 21
+    with pytest.raises(ValueError):
+        parse_review('{"pages":[{"page":1,"severity":"unknown","issue":"遮挡","fix":"外移"}]}', sampled)
+    with pytest.raises(ValueError):
+        parse_review('{"pages":[{"page":30,"severity":"major","issue":"遮挡","fix":"外移"}]}', [1,2,3,4])
+
+
+def test_malformed_visual_result_retries_format_before_giving_up(tmp_path, monkeypatch):
+    service=PptMasterService(tmp_path)
+    original=service.create(DECK,1,expected_pages=2)
+    monkeypatch.setattr("backend.visual_review.render_pages",lambda path,pages:["image"] * len(pages))
+    attempts=[]
+    async def complete(*args,**kwargs):
+        attempts.append(args)
+        return "bad json" if len(attempts)==1 else '```json\n{"pages":[]}\n```'
+    result, record=asyncio.run(review_export(complete,deepcopy(DECK),original,service,1,"","",False))
+    assert result == original and record["status"]=="ok" and len(attempts)==2
+
+
+def test_visual_sample_prioritizes_diagrams_and_native_tables_across_deck():
+    from backend.visual_review import sample_pages
+    slides = [{"layout": "content"} for _ in range(20)]
+    slides[6]["layout"] = "diagram"
+    slides[8]["layout"] = "record"
+    slides[15]["layout"] = "inquiry"
+    assert sample_pages({"slides": slides}) == [1, 7, 9, 16]

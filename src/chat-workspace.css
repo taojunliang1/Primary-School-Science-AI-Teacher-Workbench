@@ -53,6 +53,7 @@
 .chat-demo-badge { flex: none; align-self: center; padding: 3px 7px; border: 1px solid #e2e8e5; border-radius: 5px; background: #f7f9f8; color: #56665f; font-size: 10px; }
 .chat-header-actions { display: flex; align-items: center; gap: 7px; margin-left: auto; }
 .chat-model { width: 152px; }
+.chat-subject { width: 132px; }
 .chat-model .el-select__wrapper { border-radius: 8px; }
 .science-chat .chat-messages { height: auto; min-height: 0; flex: 1; }
 .chat-messages.is-empty .el-scrollbar__view { min-height: 100%; display: flex; }
@@ -163,6 +164,9 @@
   .chat-model { width: 112px; }
   .chat-model .el-select__selected-item { font-size: 11px; }
   .chat-header-actions { gap: 1px; }
+  .chat-header-actions { flex-wrap:wrap; justify-content:flex-end; }
+  .chat-subject { width:112px; }
+  .chat-header .chat-demo-badge { display:none; }
   .chat-header .chat-icon-button { width: 26px; }
   .chat-welcome { padding: 19px 13px; }
   .chat-welcome-mark { width: 51px; height: 51px; border-radius: 15px; }

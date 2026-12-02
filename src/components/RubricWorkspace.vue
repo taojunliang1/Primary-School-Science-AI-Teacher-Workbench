@@ -3,12 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick, Reading } from '@element-plus/icons-vue'
+import ReportDiagnosisWorkspace from './ReportDiagnosisWorkspace.vue'
 
 const props = defineProps({ getToken: { type: Function, required: true } })
 const emit = defineEmits(['open-prep'])
 const http = axios.create({ baseURL: '/api/v1/prep/lessons', timeout: 95000 })
 const lessons = ref([]), selected = ref(null), saved = ref(null), draft = ref(null)
 const busy = ref(''), problem = ref(''), ready = ref(false)
+const diagnosisRef = ref(null), diagnosisBusy = ref(false)
 const lesson = computed(() => lessons.value.find(l => l.id === selected.value))
 const fields = [
   ['dimension','评价维度',100], ['evidence','本课原文依据',180], ['meets','达到目标时能观察到',180],
@@ -35,8 +37,8 @@ async function perform(label, action) {
     }
   } finally { if(request.valid()) busy.value = '' }
 }
-async function reload() {
-  if (!(await discard())) return
+async function reload(skipDiscard = false) {
+  if (skipDiscard !== true && !(await discard())) return
   ready.value = false; saved.value = null; draft.value = null
   await perform('载入', async ({config, valid}) => {
     const list = (await http.get('', config)).data
@@ -51,13 +53,14 @@ async function reload() {
   })
 }
 async function discard() {
+  if (diagnosisRef.value && !(await diagnosisRef.value.canLeave())) return false
   if (!draft.value) return true
   try { await ElMessageBox.confirm('当前量表草稿尚未保存，要放弃这份草稿吗？','放弃草稿',{type:'warning'}); return true }
   catch { return false }
 }
 async function selectLesson(id) {
   if (!(await discard())) return
-  draft.value = null; selected.value = id; await reload()
+  draft.value = null; selected.value = id; await reload(true)
 }
 async function generate() {
   if (!(await discard())) return
@@ -77,18 +80,19 @@ const complete = computed(() => draft.value?.criteria.every(row => fields.every(
 function edit() { draft.value = {basis:saved.value.basis, criteria:saved.value.criteria.map(r => ({...r}))} }
 onMounted(reload)
 onBeforeUnmount(() => { running?.abort() })
+defineExpose({ canLeave: discard })
 </script>
 
 <template>
   <main class="rubric-work">
     <header class="rubric-hero"><el-icon :size="28"><Reading /></el-icon><div><small>AI 教研与学情</small><h1>实验评价量表</h1>
-      <p>把本课教学目标变成可观察的学生表现和课堂追问。</p></div></header>
+      <p>从教学目标形成量表，用实验记录单证据改进下一节课。</p></div></header>
     <section class="rubric-card"><div class="rubric-toolbar"><div><label for="rubric-lesson">选择备课包</label>
-      <el-select id="rubric-lesson" aria-label="选择备课包" :model-value="selected" @change="selectLesson" :disabled="!!busy" placeholder="请选择备课包">
+      <el-select id="rubric-lesson" aria-label="选择备课包" :model-value="selected" @change="selectLesson" :disabled="!!busy || diagnosisBusy" placeholder="请选择备课包">
         <el-option v-for="l in lessons" :key="l.id" :label="l.title+' · '+l.grade+' · '+l.semester" :value="l.id"/>
       </el-select></div>
-      <el-button :disabled="!!busy" @click="reload">重新载入</el-button>
-      <el-button type="primary" :icon="MagicStick" :loading="busy==='起草'" :disabled="!ready || !lesson || !!busy || !(lesson.objectives?.trim() || lesson.materials?.trim())" @click="generate">AI 起草量表</el-button>
+      <el-button :disabled="!!busy || diagnosisBusy" @click="reload">重新载入</el-button>
+      <el-button type="primary" :icon="MagicStick" :loading="busy==='起草'" :disabled="!ready || !lesson || !!busy || diagnosisBusy || !(lesson.objectives?.trim() || lesson.materials?.trim())" @click="generate">AI 起草量表</el-button>
     </div>
     <div v-if="lesson" class="rubric-context"><b>{{ lesson.title }}</b><p>教学目标：{{ lesson.objectives || '尚未填写' }}</p>
       <details v-if="lesson.materials"><summary>查看参考资料</summary><p>{{ lesson.materials }}</p></details>
@@ -108,10 +112,11 @@ onBeforeUnmount(() => { running?.abort() })
           <p v-else>{{ row[key] }}</p></div></article></div>
       <div class="rubric-actions" v-if="draft"><el-button :disabled="!!busy" @click="draft=null">舍弃草稿</el-button>
         <el-button type="primary" :loading="busy==='保存'" :disabled="!complete || !!busy" @click="confirm">核对无误，确认保存</el-button></div>
-      <el-button v-else :disabled="!!busy || saved.basis!==saved.currentBasis" @click="edit">编辑已确认量表</el-button>
+      <el-button v-else :disabled="!!busy || diagnosisBusy || saved.basis!==saved.currentBasis" @click="edit">编辑已确认量表</el-button>
     </section>
     <section v-else-if="ready && lesson" class="rubric-card"><h2>这节课要观察什么？</h2>
       <p>点击「AI 起草量表」，从本课原文出发，查看 3–4 个评价维度。这里仅准备评价标准，不涉及学生个人资料。</p></section>
+    <ReportDiagnosisWorkspace v-if="ready && lesson" ref="diagnosisRef" :key="lesson.id" :lesson="lesson" :rubric="saved" :rubric-editing="!!draft || !!busy" :get-token="getToken" @busy-change="diagnosisBusy=$event" @open-prep="emit('open-prep')"/>
   </main>
 </template>
 

@@ -16,10 +16,10 @@ from ..artifacts import ARTIFACT_ID
 from .diagram_presets import build_preset
 from .media import MediaAsset, MediaService
 from .pptx_export import export_presentation
-from .slide_design import CONTENT_LAYOUTS, image_panel, render_slide
-from .teaching_diagram import TeachingDiagram, fit_labels
+from .slide_design import CONTENT_LAYOUTS, TextFitError, image_panel, render_slide
+from .teaching_diagram import TeachingDiagram, fit_labels, sanitize_diagram
 
-MAX_SLIDES = 24
+MAX_SLIDES = 30
 LAYOUTS = {"cover", "section", "content", "quote", "end", *CONTENT_LAYOUTS}
 
 THEMES = {
@@ -140,12 +140,14 @@ class ArtifactResult:
     slide_count: int
 
 
-def _clean(value, limit: int) -> str:
+def _clean(value, limit: int, field: str = "文本") -> str:
     if value is None:
         return ""
     xml_text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]", "", str(value))
     text = re.sub(r"\s+", " ", xml_text).strip()
-    return text[:limit]
+    if len(text) > limit:
+        raise DeckSpecError(f"{field}超过 {limit} 字符；请精简投影文字，完整说明保留在教师备注")
+    return text
 
 
 def parse_deck_spec(payload: dict, expected_pages: int | None = None,
@@ -170,7 +172,7 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
         layout = _clean(raw.get("layout") or "content", 20).lower()
         if layout not in LAYOUTS:
             layout = "content"
-        slide_title = _clean(raw.get("title"), 120)
+        slide_title = _clean(raw.get("title"), 120, f"第 {index} 页标题")
         if not slide_title:
             raise DeckSpecError(f"第 {index} 页缺少标题")
         bullets = raw.get("bullets") or []
@@ -180,7 +182,7 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
             raise DeckSpecError(f"第 {index} 页最多 6 条要点")
         clean_bullets = []
         for bullet in bullets:
-            text = _clean(bullet, 100)
+            text = _clean(bullet, 180, f"第 {index} 页要点")
             if text:
                 clean_bullets.append(text)
         image = raw.get("image")
@@ -191,7 +193,7 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
             if not isinstance(image, dict):
                 raise DeckSpecError(f"第 {index} 页的 image 必须是对象")
             image_asset_id = _clean(image.get("assetId"), 64)
-            image_caption = _clean(image.get("caption"), 100)
+            image_caption = _clean(image.get("caption"), 120)
             image_fit = _clean(image.get("fit") or "", 10)
             if image_fit not in {"", "cover", "contain"}:
                 image_fit = "cover"
@@ -204,9 +206,10 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
             raise DeckSpecError(f"第 {index} 页的 items 必须是包含最多 4 项的数组")
         items = []
         for item in raw_items:
-            if not isinstance(item, dict) or not _clean(item.get("label"), 28):
+            if not isinstance(item, dict) or not _clean(item.get("label"), 48):
                 raise DeckSpecError(f"第 {index} 页的每个信息块需要 label")
-            items.append(SlideItem(_clean(item["label"], 28), _clean(item.get("detail"), 85)))
+            items.append(SlideItem(_clean(item["label"], 48, f"第 {index} 页信息块标题"),
+                                  _clean(item.get("detail"), 220, f"第 {index} 页信息块正文")))
         if layout in {"compare", "process", "inquiry", "concepts", "record"}:
             minimum = 2
             maximum = {"compare": 2, "process": 4, "inquiry": 3, "concepts": 3, "record": 4}[layout]
@@ -214,7 +217,10 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
                 raise DeckSpecError(f"第 {index} 页的 {layout} 版式需要 {minimum}–{maximum} 个 items")
         if layout == "figure" and not image_asset_id:
             raise DeckSpecError(f"第 {index} 页的 figure 版式需要真实配图编号，可改用 content")
-        note = "\n".join(filter(None, (_clean(line, 1200) for line in str(raw.get("note") or "").splitlines())))[:1200]
+        note = "\n".join(filter(None, (_clean(line, 12000, f"第 {index} 页备注")
+                                      for line in str(raw.get("note") or "").splitlines())))
+        if len(note) > 12000:
+            raise DeckSpecError(f"第 {index} 页教师备注超过 12000 字符，请合理划分教学内容")
         diagram = None
         if layout == "diagram":
             preset = raw.get("visualPreset")
@@ -225,29 +231,33 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
                     diagram, source = build_preset(preset)
                     if source not in note:
                         credit = "\n图解参考：" + source
-                        note = (note[:1200 - len(credit)] + credit).strip()
+                        note = (note + credit).strip()
                 else:
-                    diagram = TeachingDiagram.model_validate(fit_labels(raw.get("diagram")))
+                    packed = fit_labels(raw.get("diagram"))
+                    try:
+                        diagram = TeachingDiagram.model_validate(packed)
+                    except ValidationError:
+                        diagram = TeachingDiagram.model_validate(sanitize_diagram(raw.get("diagram")))
             except KeyError as exc:
                 raise DeckSpecError(f"第 {index} 页原理图预设名称无效") from exc
             except ValidationError as exc:
                 issue = exc.errors(include_input=False, include_context=False, include_url=False)[0]
                 field_name = ".".join(map(str, issue["loc"]))
                 raise DeckSpecError(f"第 {index} 页原理图参数有误：{field_name} {issue['msg']}") from exc
-        value = _clean(raw.get("value"), 24)
+        value = _clean(raw.get("value"), 40)
         if layout == "focus" and not value:
             raise DeckSpecError(f"第 {index} 页的 focus 版式需要 value")
         slides.append(SlideSpec(
             layout=layout,
             title=slide_title,
-            subtitle=_clean(raw.get("subtitle"), 180),
+            subtitle=_clean(raw.get("subtitle"), 240, f"第 {index} 页副标题"),
             bullets=clean_bullets,
             note=note,
             image_asset_id=image_asset_id,
             image_caption=image_caption,
             image_fit=image_fit,
             items=items,
-            takeaway=_clean(raw.get("takeaway"), 70),
+            takeaway=_clean(raw.get("takeaway"), 120, f"第 {index} 页结论"),
             diagram=diagram,
             value=value,
         ))
@@ -267,11 +277,49 @@ def parse_deck_spec(payload: dict, expected_pages: int | None = None,
                     audience=_clean(payload.get("audience"), 120), theme=theme, slides=slides)
 
 
+def _overflow_fields(slide: SlideSpec, values: tuple[str, ...], deck: DeckSpec) -> list[str]:
+    """Map rendered text back to JSON fields without brittle hard-coded coordinates."""
+    fields = [("title（标题）", slide.title), ("subtitle（副标题）", slide.subtitle),
+              ("takeaway（页脚结论）", slide.takeaway), ("value（关键数值）", slide.value)]
+    fields += [(f"bullets[{index}]（第 {index + 1} 条要点）", value)
+               for index, value in enumerate(slide.bullets)]
+    for index, item in enumerate(slide.items):
+        fields.extend([(f"items[{index}].label（第 {index + 1} 个信息块标题）", item.label),
+                       (f"items[{index}].detail（第 {index + 1} 个信息块正文）", item.detail),
+                       (f"items[{index}]（第 {index + 1} 个信息块）", f"{item.label}：{item.detail}")])
+    if slide.diagram:
+        fields += [(f"diagram.labels[{index}].text（图解标签）", label.text)
+                   for index, label in enumerate(slide.diagram.labels)]
+    fields += [("audience（封面年级）", deck.audience)]
+
+    def normalized(value):
+        return re.sub(r"^\s*(?:[①-⑳•▪]|\d{1,2}[、)]|\d{1,2}[.．](?!\d))\s*", "", value).strip()
+
+    matches = [name for name, value in fields if value and any(
+        normalized(value) == normalized(rendered) for rendered in values)]
+    if not matches and slide.layout == "cover":
+        matches = [f"slides[{index}].title（封面预览引用的第 {index + 1} 页标题）"
+                   for index, candidate in enumerate(deck.slides)
+                   if candidate.title in values]
+    return list(dict.fromkeys(matches)) or ["辅助文本区域"]
+
+
 def build_svg(slide: SlideSpec, page: int, total: int, deck: DeckSpec) -> str:
     try:
         return render_slide(slide, page, total, deck, THEMES[deck.theme])
+    except TextFitError as exc:
+        fields = _overflow_fields(slide, exc.values, deck)
+        error = DeckSpecError(f"第 {page} 页（layout={slide.layout}），字段 {'、'.join(fields)}：{exc}")
+        error.render_details = {"page": page, "layout": slide.layout, "fields": fields,
+                                "characterCount": exc.character_count,
+                                "characterBudget": exc.character_budget,
+                                "sourceValues": exc.values,
+                                "boxWidth": exc.width, "boxHeight": exc.height,
+                                "minimumFont": exc.minimum,
+                                "requiredLines": exc.required_lines, "capacityLines": exc.capacity_lines}
+        raise error from exc
     except ValueError as exc:
-        raise DeckSpecError(f"第 {page} 页：{exc}。可将详细说明移到教师备注") from exc
+        raise DeckSpecError(f"第 {page} 页（layout={slide.layout}）：{exc}。可将详细说明移到教师备注") from exc
 
 
 class PptMasterService:

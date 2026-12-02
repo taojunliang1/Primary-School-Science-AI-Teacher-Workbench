@@ -162,7 +162,8 @@ def test_stream_exports_editable_deck_without_external_skills(server, monkeypatc
         assert tools is None
         stages.append((thinking, json_output))
         if not json_output:
-            text = "" if empty_first_passes and thinking else "先观察蒸发，再用证据解释水循环。"
+            first_plan = sum(not json_mode for _, json_mode in stages) == 1
+            text = "" if empty_first_passes and first_plan else "第1页：先观察蒸发。\n第2页：用证据解释水循环。\n第3页：迁移与总结。"
         elif "版面及字段检查结果" not in messages[-1]["content"]:
             assert "先观察蒸发" in messages[-1]["content"]
             text = json.dumps(deck, ensure_ascii=False)
@@ -170,7 +171,8 @@ def test_stream_exports_editable_deck_without_external_skills(server, monkeypatc
             assert "第 2 页缺少教师备注" in messages[-1]["content"]
             repaired = {**deck["slides"][1], "note": "引导观察水滴"}
             text = "" if empty_first_passes and thinking else json.dumps(
-                {"replacements": [{"page": 2, "slide": repaired}]}, ensure_ascii=False,
+                {"checks": [{"page": n, "issue": "观察证据与图解关系相符。"} for n in range(1, 4)],
+                 "replacements": [{"page": 2, "slide": repaired}]}, ensure_ascii=False,
             )
         yield {"model": model, "choices": [{"delta": {"content": text}}]}
 
@@ -184,7 +186,7 @@ def test_stream_exports_editable_deck_without_external_skills(server, monkeypatc
     assert [event["type"] for event in events] == ["tool_start"] * (5 if empty_first_passes else 4) + [
         "tool_result", "done",
     ]
-    expected_stages = [(True, False), (False, True), (True, True)]
+    expected_stages = [(False, False), (False, True), (True, True)]
     if empty_first_passes:
         expected_stages.insert(1, (False, False))
         expected_stages.append((False, True))
@@ -226,7 +228,7 @@ def test_targeted_repair_keeps_good_pages_and_reports_all_issues(server, monkeyp
         prompt = messages[0]["content"]
         final = messages[-1]["content"]
         if not json_output:
-            reply = "看见现象，提出解释，再迁移。"
+            reply = "\n".join(f"第{n}页：看见现象，提出解释，再迁移。" for n in range(1, 5))
         elif "本次只修订以下原始页码" in final:
             requests.append("targeted")
             pages = json.loads(final.split("\n本次只修订以下原始页码：\n", 1)[1])
@@ -242,7 +244,8 @@ def test_targeted_repair_keeps_good_pages_and_reports_all_issues(server, monkeyp
             requests.append("audit")
             assert "第 2 页缺少教师备注" in final and "第 4 页缺少教师备注" in final
             assert "每个替代页" in prompt
-            reply = json.dumps({"replacements": [{"page": 3, "slide": {"bullets": []}}]}, ensure_ascii=False)
+            reply = json.dumps({"checks": [{"page": n, "issue": "观察证据与图解关系相符。"} for n in range(1, 5)],
+                "replacements": [{"page": 3, "slide": {"bullets": []}}]}, ensure_ascii=False)
         else:
             reply = json.dumps(deck, ensure_ascii=False)
         yield {"choices": [{"delta": {"content": reply}}]}
@@ -271,7 +274,7 @@ def test_long_deck_can_compose_sections_after_incomplete_generation(server, monk
                           thinking=False, effort="low", json_output=False):
         request = messages[0]["content"]
         if not json_output:
-            output = "逐页设计正反观察和比较证据。"
+            output = "\n".join(f"第{n}页：设计正反观察和比较证据。" for n in range(1, 10))
         elif match := re.search(r"本次只制作第 (\d+)–(\d+) 页", request):
             start, end = map(int, match.groups())
             parts.append((start, end))
@@ -283,7 +286,7 @@ def test_long_deck_can_compose_sections_after_incomplete_generation(server, monk
                 })
             output = json.dumps({"title": "观察水滴", "slides": slides}, ensure_ascii=False)
         elif "版面及字段检查结果" in messages[-1]["content"]:
-            output = '{"replacements":[]}'
+            output = json.dumps({"checks": [{"page": n, "issue": "观察证据与图解关系相符。"} for n in range(1, 10)], "replacements": []})
         else:
             draft_attempts.append(max_tokens)
             output = '{"title":"观察水滴","slides":['

@@ -218,6 +218,8 @@ const pageFromHash = () => {
   return workbenchPages.includes(key) ? key : 'home'
 }
 const activePage = ref(pageFromHash())
+const rubricWorkspace = ref(null)
+let rubricNavigationPending = false
 const mobileSidebarOpen = ref(false)
 const mobileSearchOpen = ref(false)
 const searchValue = ref('')
@@ -241,7 +243,17 @@ function openMobileNav() {
   mobileSidebarOpen.value = true
 }
 
-function openFeature(key, label) {
+async function canNavigateFromRubric(target) {
+  if (target === 'rubrics' || activePage.value !== 'rubrics' || !rubricWorkspace.value) return true
+  if (rubricNavigationPending) return false
+  rubricNavigationPending = true
+  try { return await rubricWorkspace.value.canLeave() }
+  finally { rubricNavigationPending = false }
+}
+
+async function openFeature(key, label) {
+  const target = skillPrompts[key] ? 'chat' : key === 'todos' ? 'home' : key
+  if (activePage.value === 'rubrics' && workbenchPages.includes(target) && !await canNavigateFromRubric(target)) return
   mobileSidebarOpen.value = false
   if (skillPrompts[key]) {
     chatPrompt.value = { text: skillPrompts[key], model: 'general' }
@@ -282,8 +294,11 @@ function openPrepFromDraft(context) {
   prepContext.value = context
 }
 
-function syncPageFromHash() {
-  activePage.value = pageFromHash()
+async function syncPageFromHash() {
+  const target = pageFromHash()
+  if (target === activePage.value) return
+  if (!await canNavigateFromRubric(target)) { window.location.hash = activePage.value; return }
+  activePage.value = target
 }
 let clockTimer
 function searchShortcut(event) {
@@ -318,8 +333,8 @@ function submitSearch() {
 }
 
 const {
-  teacher: todoTeacher, credentials: todoCredentials, restoringSession, signingIn, loginError, listError: todoError, getChatToken,
-  loading: todoLoading, busy: todoBusy, refresh: refreshTodos, login: loginTodos, logout: logoutTodos,
+  teacher: todoTeacher, credentials: todoCredentials, loginRequired, restoringSession, signingIn, loginError, listError: todoError, getChatToken,
+  loading: todoLoading, busy: todoBusy, refresh: refreshTodos, login: loginTodos, logout: logoutTodos, retrySession,
   todoInput, todoPriority, todayPendingCount, visibleTodos, completedCount, pendingCount, progress,
   legacyCount, importLegacy, addTodo, editTodo, toggleTodo, removeTodo, completeAll, clearCompleted,
 } = useTodos(selectedDate, todayKey)
@@ -433,7 +448,7 @@ watch(() => todoTeacher.value?.id, id => {
     void loadAccountSchedule()
     void refreshPrepLinks()
   }
-})
+}, { immediate: true })
 
 function moveDate(offset) {
   const target = parseDate(selectedDate.value)
@@ -458,7 +473,7 @@ function openTaskResult() {
 </script>
 
 <template>
-  <div v-if="todoTeacher" class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'mobile-nav-open': mobileSidebarOpen }">
+  <div v-if="todoTeacher || !loginRequired" class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'mobile-nav-open': mobileSidebarOpen }">
     <div v-if="mobileSidebarOpen" class="mobile-scrim" @click="mobileSidebarOpen = false" />
     <aside class="sidebar">
       <div class="brand" @click="openFeature('home', '工作台首页')">
@@ -516,18 +531,22 @@ function openTaskResult() {
                 <el-dropdown-item :icon="User" @click="openFeature('profile', '个人资料')">个人资料</el-dropdown-item>
                 <el-dropdown-item :icon="Aim" @click="toggleTheme">{{ theme === 'science' ? '切换至原配色' : '切换至青绿主题' }}</el-dropdown-item>
                 <el-dropdown-item :icon="Setting" @click="openFeature('settings', '系统设置')">系统设置</el-dropdown-item>
-                <el-dropdown-item divided :disabled="todoBusy" @click="logoutTodos">退出登录</el-dropdown-item>
+                <el-dropdown-item v-if="loginRequired" divided :disabled="todoBusy" @click="logoutTodos">退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
         </div>
       </header>
 
+      <div v-if="!loginRequired && loginError" class="session-service-error" role="alert">
+        <el-alert :title="loginError" type="error" show-icon :closable="false" />
+        <el-button :loading="restoringSession" @click="retrySession">重新连接工作台</el-button>
+      </div>
       <KeepAlive>
         <ChatWorkspace v-if="activePage === 'chat'" :key="todoTeacher?.id || 'guest'" :teacher-name="teacherName" :account-id="todoTeacher?.id" :get-token="getChatToken" :prompt-request="chatPrompt" @prompt-consumed="chatPrompt = null" @insert-into-slides="insertChatIntoSlides" />
       </KeepAlive>
       <KeepAlive>
-        <SlidesWorkspace v-if="activePage === 'slides'" :chat-import="slideImport" @chat-imported="slideImport = null"
+        <SlidesWorkspace v-if="activePage === 'slides'" :chat-import="slideImport" :get-token="getChatToken" @chat-imported="slideImport = null"
           @ai-prep="openPrepFromDraft" @back="openFeature('home', '工作台首页')" />
       </KeepAlive>
       <KeepAlive :key="todoTeacher?.id || 'guest'">
@@ -536,7 +555,7 @@ function openTaskResult() {
           @generation-state="reportPrepTask" @task-result="recentPrepTask = $event" />
       </KeepAlive>
       <KeepAlive :key="todoTeacher?.id || 'rubric-guest'">
-        <RubricWorkspace v-if="activePage === 'rubrics' && todoTeacher" :get-token="getChatToken" @open-prep="openFeature('prep', 'AI 备课中心')" />
+        <RubricWorkspace v-if="activePage === 'rubrics' && todoTeacher" :key="todoTeacher.id" ref="rubricWorkspace" :get-token="getChatToken" @open-prep="openFeature('prep', 'AI 备课中心')" />
       </KeepAlive>
       <TeachingPrepWorkspace v-if="activePage === 'inquiry'" :key="activePage" :mode="activePage"
         @ai-prep="openPrepFromDraft" @back="openFeature('home', '工作台首页')" />
@@ -630,6 +649,7 @@ function openTaskResult() {
     <p v-if="restoringSession" role="status">正在验证登录状态…</p>
   </div>
   <el-dialog
+    v-if="loginRequired"
     :model-value="!restoringSession && !todoTeacher"
     title="教师登录"
     width="min(420px, calc(100vw - 32px))"
@@ -687,4 +707,8 @@ function openTaskResult() {
 .workbench-login label { margin-top: 4px; color: var(--el-text-color-primary); font-weight: 600; }
 .workbench-login .workbench-login-error { margin: 4px 0 0; color: var(--el-color-danger); }
 .workbench-login-submit { width: 100%; margin-top: 10px; }
+</style>
+
+<style scoped>
+.session-service-error { display: flex; align-items: center; gap: 12px; padding: 14px 24px; }
 </style>

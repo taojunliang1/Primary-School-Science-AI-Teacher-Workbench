@@ -37,7 +37,9 @@ def render_pages(path, pages):
                 '<style>html,body{margin:0;width:1600px;height:900px;overflow:hidden}svg{position:absolute;top:0;left:0;display:block;width:1600px;height:900px}</style>'
                 + "</head><body>" + svg + "</body></html>", encoding="utf-8")
             png.unlink(missing_ok=True)
-            subprocess.run([browser, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+            # Docker already isolates this offline, CSP-restricted document renderer.
+            container_flags = ["--no-sandbox"] if os.getenv("SLIDE_PREVIEW_NO_SANDBOX", "").lower() in {"1", "true"} else []
+            subprocess.run([browser, *container_flags, "--headless=new", "--disable-gpu", "--hide-scrollbars",
                             "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                             "--disable-extensions", "--force-device-scale-factor=1", "--window-size=1600,1000",
                             "--user-data-dir=" + str(temp / "profile"),

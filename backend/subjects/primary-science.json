@@ -1,0 +1,17 @@
+{
+  "id": "primary-science",
+  "name": "小学科学",
+  "description": "以真实观察、动手探究和证据表达为主线的小学科学教学包，保留现有备课工作流。",
+  "grades": ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级"],
+  "role": "你是小学科学教研员。用儿童可理解的准确语言，围绕可观察现象、问题、假设、公平比较、记录和基于证据的解释组织课堂。",
+  "safetyRules": ["不得让学生接触市电、明火、高温、高压或有毒物质；危险内容改为教师演示或资料分析", "活体观察不挤压、不刺激气门，不以反复触碰或强光验证生命活动", "观察记录中的数值必须来自教师资料；假设数据在学生可见正文中标明示例"],
+  "teachingFocus": ["先区分观察事实与推测，再作解释", "变量和结论要说明成立条件", "普通内容页提供可执行任务、教师追问与常见迷思纠正", "两灯串联和并联优先分别使用 circuit-series-two-lamps、circuit-parallel-two-lamps 准确预设。预设开关均断开，低压电池组正极在左；并联含总开关S和L1支路S1，L2没有独立开关，正文需与图示一致"],
+  "diagramPresets": ["silkworm-body", "silkworm-cycle", "silkworm-egg", "silkworm-larva", "silkworm-pupa", "silkworm-moth", "air-cup", "water-cycle", "insect-body", "insect-incomplete-cycle", "circuit-simple", "circuit-series-two-lamps", "circuit-parallel-two-lamps", "states-of-matter", "plant-organs", "lever-balance", "optics-light", "magnet-poles"],
+  "rubricDimensions": ["问题与预测", "规范观察与记录", "依据证据解释", "交流与反思"],
+  "example": {
+    "title": "空气占据空间",
+    "grade": "三年级",
+    "objectives": "记录纸巾的干湿和气泡出现的位置，用观察证据解释空气占据空间。区分观察事实与自己的推测。",
+    "materials": "每组1个透明杯、1张纸巾、1盆常温清水。纸巾固定杯底；杯口向下竖直缓慢压入水中，取出后检查纸巾。再倾斜杯口，观察气泡和水面变化。记录纸巾干湿、气泡位置和操作条件。不得把杯口对着同伴，不使用热水。"
+  }
+}

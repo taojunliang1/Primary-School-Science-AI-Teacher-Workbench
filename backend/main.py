@@ -25,12 +25,14 @@ from .config import ROOT, Settings
 from .database import make_engine
 from .models import Todo, User
 from .rubrics import build_rubric_router
+from .diagnosis import build_diagnosis_router
+from .subjects import subject_catalog
 from .prep import build_prep_router
 from .prep_materials import build_material_router
 from .schemas import LegacyImport, Login, LoginResult, TodoCreate, TodoUpdate, TodoView, UserView
 from .skill_registry import SkillRegistry
 from .skill_runtime.media import MediaService
-from .skill_runtime.ppt_master import PptMasterService
+from .skill_runtime.ppt_master import MAX_SLIDES, PptMasterService
 from .weekly_schedule import build_schedule_router
 
 password_hash = PasswordHash.recommended()
@@ -71,8 +73,27 @@ def create_app(settings: Settings | None = None):
     def unauthorized(detail="请登录后继续"):
         return HTTPException(401, detail, headers={"WWW-Authenticate": "Bearer"})
 
+    def default_teacher(db: Session) -> User:
+        user = db.scalar(select(User).order_by(User.id.asc()).limit(1))
+        if user:
+            return user
+        user = User(username="teacher", name="张老师", password_hash=dummy_hash)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return user
+
+    def issue_token(user_id: int, hours: int = 8) -> str:
+        now = datetime.now(timezone.utc)
+        return jwt.encode({
+            "sub": str(user_id), "iat": now, "exp": now + timedelta(hours=hours),
+            "iss": ISSUER, "aud": AUDIENCE,
+        }, settings.jwt_secret, algorithm="HS256")
+
     def current_user(db: DB, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
         if not credentials:
+            if settings.auto_login:
+                return default_teacher(db)
             raise unauthorized()
         try:
             claims = jwt.decode(
@@ -83,9 +104,13 @@ def create_app(settings: Settings | None = None):
             if not 1 <= user_id <= 2147483647:
                 raise ValueError
         except (jwt.InvalidTokenError, ValueError, TypeError):
+            if settings.auto_login:
+                return default_teacher(db)
             raise unauthorized("登录已失效，请重新登录")
         user = db.get(User, user_id)
         if not user:
+            if settings.auto_login:
+                return default_teacher(db)
             raise unauthorized("登录已失效，请重新登录")
         return user
 
@@ -111,11 +136,16 @@ def create_app(settings: Settings | None = None):
         verified = password_hash.verify(payload.password, user.password_hash if user else dummy_hash)
         if not user or not verified:
             raise unauthorized("用户名或密码不正确")
-        now = datetime.now(timezone.utc)
-        token = jwt.encode({
-            "sub": str(user.id), "iat": now, "exp": now + timedelta(hours=8),
-            "iss": ISSUER, "aud": AUDIENCE,
-        }, settings.jwt_secret, algorithm="HS256")
+        token = issue_token(user.id, hours=8)
+        response.headers["Cache-Control"] = "no-store"
+        return LoginResult(access_token=token, user=UserView.model_validate(user))
+
+    @api.post("/auth/dev-session", response_model=LoginResult)
+    def dev_session(response: Response, db: DB):
+        if not settings.auto_login:
+            raise unauthorized()
+        user = default_teacher(db)
+        token = issue_token(user.id, hours=24 * 7)
         response.headers["Cache-Control"] = "no-store"
         return LoginResult(access_token=token, user=UserView.model_validate(user))
 
@@ -132,6 +162,10 @@ def create_app(settings: Settings | None = None):
             ],
             "pptMasterReady": True,
         }
+
+    @api.get("/subjects", tags=["跨学科配置"])
+    def subjects():
+        return subject_catalog()
 
     @api.post("/chat/completions", response_model=ChatReply)
     async def chat(payload: ChatRequest, user: Teacher):
@@ -152,6 +186,9 @@ def create_app(settings: Settings | None = None):
                     yield json.dumps(event, ensure_ascii=False) + "\n"
             except HTTPException as exc:
                 yield json.dumps({"type": "error", "message": exc.detail}, ensure_ascii=False) + "\n"
+            except Exception:
+                log.exception("AI stream failed unexpectedly for user %s", user_id)
+                yield json.dumps({"type": "error", "message": "AI 任务在处理或导出时出现异常。请重试；若仍失败，请查看后端日志以定位该阶段。"}, ensure_ascii=False) + "\n"
 
         return StreamingResponse(events(), media_type="application/x-ndjson", headers={
             "Cache-Control": "no-cache, no-transform",
@@ -196,7 +233,7 @@ def create_app(settings: Settings | None = None):
         return {"url": url}
 
     @api.get("/chat/artifacts/{artifact_id}/preview")
-    def chat_artifact_preview(artifact_id: str, user: Teacher, slide: Annotated[int, Query(ge=1, le=24)] = 1):
+    def chat_artifact_preview(artifact_id: str, user: Teacher, slide: Annotated[int, Query(ge=1, le=MAX_SLIDES)] = 1):
         path, _ = find_artifact(user.id, artifact_id)
         try:
             svg, count = preview_slide(path, slide)
@@ -226,7 +263,10 @@ def create_app(settings: Settings | None = None):
                     raise ValueError
                 user_id = int(claims["sub"])
             except (jwt.InvalidTokenError, ValueError, TypeError):
-                raise unauthorized("下载链接已过期，请在文件卡片上重新点击下载")
+                if settings.auto_login:
+                    user_id = default_teacher(db).id
+                else:
+                    raise unauthorized("下载链接已过期，请在文件卡片上重新点击下载")
         path, meta = find_artifact(user_id, artifact_id)
         return FileResponse(
             path,
@@ -301,6 +341,7 @@ def create_app(settings: Settings | None = None):
 
     api.include_router(build_prep_router(get_db, current_user, ppt_master, settings.deepseek_api_key))
     api.include_router(build_rubric_router(get_db, current_user, settings.deepseek_api_key))
+    api.include_router(build_diagnosis_router(get_db, current_user, settings.deepseek_api_key, ppt_master))
     api.include_router(build_schedule_router(get_db, current_user))
     api.include_router(build_material_router(current_user, settings.deepseek_api_key))
     app.include_router(api)

@@ -1,0 +1,45 @@
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: science_workbench
+      MYSQL_USER: science_app
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Run python deploy/configure.py first}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Run python deploy/configure.py first}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_NAME: science_workbench
+      DB_USER: science_app
+      DB_PASSWORD: ${MYSQL_PASSWORD:?Run python deploy/configure.py first}
+      JWT_SECRET: ${JWT_SECRET:?Run python deploy/configure.py first}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      AUTO_LOGIN: "false"
+      BOOTSTRAP_USERNAME: ${BOOTSTRAP_USERNAME:-teacher}
+      BOOTSTRAP_NAME: ${BOOTSTRAP_NAME:-教师}
+      BOOTSTRAP_PASSWORD: ${BOOTSTRAP_PASSWORD:?Run python deploy/configure.py first}
+    # Localhost by default; put an HTTPS reverse proxy in front for public deployment.
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8000"
+    volumes:
+      - workbench_files:/data
+    shm_size: 256mb
+volumes:
+  mysql_data:
+  workbench_files:

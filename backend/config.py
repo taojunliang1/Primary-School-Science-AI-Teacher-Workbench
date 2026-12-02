@@ -24,6 +24,7 @@ class Settings:
     jwt_secret: str
     serve_frontend: bool = True
     deepseek_api_key: str = field(default="", repr=False)
+    auto_login: bool = False
 
     @classmethod
     def from_env(cls):
@@ -31,4 +32,10 @@ class Settings:
         secret = os.getenv("JWT_SECRET", "")
         if len(secret.encode()) < 32 or secret.startswith("REPLACE_"):
             raise RuntimeError("请在 .env 中设置至少 32 字节的随机 JWT_SECRET。")
-        return cls(url, secret, deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip())
+        auto_login = os.getenv("AUTO_LOGIN", "true").strip().lower() not in {"0", "false", "no", "off"}
+        return cls(
+            url,
+            secret,
+            deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
+            auto_login=auto_login,
+        )

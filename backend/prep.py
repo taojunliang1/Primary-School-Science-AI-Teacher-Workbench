@@ -16,6 +16,7 @@ from .models import CoursewareProject, CoursewareVersion, LessonUnit, PrepSlotLi
 from .prep_ai import EquipmentList, extract_equipment, suggest_slide
 from .skill_runtime.media import MediaUnavailable
 from .skill_runtime.ppt_master import MAX_SLIDES, DeckSpecError, SkillUnavailable
+from .subjects import DEFAULT_SUBJECT, get_subject, validate_subject_grade
 
 LessonId = Annotated[int, Path(ge=1, le=2147483647)]
 SlotKey = Annotated[str, Path(pattern=r"^[A-Za-z0-9_.:-]{1,260}$")]
@@ -26,12 +27,13 @@ Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length
 Duration = Annotated[int, Field(ge=1, le=240)]
 Revision = Annotated[int, Field(ge=1, le=2147483647)]
 MAX_REVISION = 2147483647
-MAX_DECK_BYTES = 256_000
+MAX_DECK_BYTES = 512_000
 
 
 class LessonFields(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    subject_id: str = Field(default=DEFAULT_SUBJECT, alias="subjectId", max_length=48)
     grade: Grade
     semester: Semester
     title: Title
@@ -39,10 +41,16 @@ class LessonFields(BaseModel):
     objectives: Description = ""
     materials: Description = ""
 
+    @model_validator(mode="after")
+    def valid_subject(self):
+        validate_subject_grade(self.subject_id, self.grade)
+        return self
+
 
 class LessonUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    subject_id: str | None = Field(default=None, alias="subjectId", max_length=48)
     grade: Grade | None = None
     semester: Semester | None = None
     title: Title | None = None
@@ -54,6 +62,8 @@ class LessonUpdate(BaseModel):
     def require_values(self):
         if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set):
             raise ValueError("至少提供一项有效的修改")
+        if self.subject_id is not None:
+            get_subject(self.subject_id)
         return self
 
 
@@ -147,6 +157,7 @@ class SlideSuggestion(BaseModel):
 def lesson_view(lesson, project):
     return {
         "id": lesson.id,
+        "subjectId": getattr(lesson, "subject_id", DEFAULT_SUBJECT),
         "grade": lesson.grade,
         "semester": lesson.semester,
         "title": lesson.title,
@@ -218,7 +229,7 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
             db.commit()
         except IntegrityError as exc:
             db.rollback()
-            raise HTTPException(409, "同一学期和年级已有同名备课项目") from exc
+            raise HTTPException(409, "同一学科、学期和年级已有同名备课项目") from exc
 
     def update_project(db, project_id, expected_revision, **fields):
         result = db.execute(
@@ -249,6 +260,11 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
     @router.patch("/lessons/{lesson_id}", response_model=LessonView)
     def change_lesson(lesson_id: LessonId, payload: LessonUpdate, db: DB, user: Teacher):
         lesson = own_lesson(db, user.id, lesson_id)
+        try:
+            validate_subject_grade(payload.subject_id or getattr(lesson, "subject_id", DEFAULT_SUBJECT),
+                                   payload.grade or lesson.grade)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         for key, value in payload.model_dump(exclude_unset=True).items():
             setattr(lesson, key, value)
         commit_lesson(db)
@@ -392,7 +408,8 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
     @router.post("/lessons/{lesson_id}/deck/slides/{page}/ai-edit", response_model=SlideSuggestion)
     async def suggest_page_edit(lesson_id: LessonId, page: Annotated[int, Path(ge=1, le=MAX_SLIDES)],
                                 payload: SlideAiEdit, db: DB, user: Teacher):
-        own_lesson(db, user.id, lesson_id)
+        lesson = own_lesson(db, user.id, lesson_id)
+        subject_id = getattr(lesson, "subject_id", DEFAULT_SUBJECT)
         project = get_project(db, lesson_id)
         if project is None or page > len(project.slides_json["slides"]):
             raise HTTPException(404, "没有找到可改写的课件页面")
@@ -400,7 +417,9 @@ def build_prep_router(get_db, current_user, ppt_master, deepseek_key):
             raise version_conflict()
         project_id, revision, deck = project.id, project.revision, project.slides_json
         db.rollback()
-        suggestion = await suggest_slide(deepseek_key, deck, page, payload.instruction)
+        suggestion = await suggest_slide(deepseek_key, deck, page, payload.instruction, subject_id=subject_id)
+        if getattr(own_lesson(db, user.id, lesson_id), "subject_id", DEFAULT_SUBJECT) != subject_id:
+            raise HTTPException(409, "课题学科已改变，请重新载入后再进行 AI 精修")
         current = get_project(db, lesson_id)
         if current is None or current.id != project_id or current.revision != revision:
             raise version_conflict()

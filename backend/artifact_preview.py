@@ -10,7 +10,7 @@ from PIL import Image
 from pptx import Presentation
 from pptx.enum.dml import MSO_COLOR_TYPE, MSO_FILL
 from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE, MSO_SHAPE_TYPE
-from pptx.enum.text import PP_ALIGN
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.exc import PackageNotFoundError
 from pptx.oxml.ns import qn
 
@@ -93,19 +93,45 @@ def _table(shape, x, y):
             border = cell._tc.find("/".join(map(qn, ("a:tcPr", "a:lnL", "a:solidFill", "a:srgbClr"))))
             stroke = "#" + border.get("val") if border is not None else "#B9C5C2"
             graphics.append(f'<rect x="{left}" y="{y}" width="{width}" height="{height}" fill="{fill}" stroke="{stroke}"/>')
+            paragraphs = []
+            inner_width = width - (cell.margin_left + cell.margin_right) / EMU_PER_PIXEL
             for paragraph in cell.text_frame.paragraphs:
                 if not paragraph.text or not paragraph.runs:
                     continue
                 run = paragraph.runs[0]
                 size = run.font.size.pt * 4 / 3 if run.font.size else 20
-                wrapped = _wrap(paragraph.text, size, width - 24)
-                baseline = y + (height - len(wrapped) * size * 1.26) / 2 + size
+                wrapped = (paragraph.text.splitlines() if cell.text_frame.word_wrap is False
+                           else _wrap(paragraph.text, size, inner_width))
+                spacing = paragraph.line_spacing
+                # python-pptx represents exact spacing as an EMU Length (int),
+                # relative line spacing as float. Respect native explicit rows.
+                leading = (size * spacing if isinstance(spacing, float) else
+                           spacing / EMU_PER_PIXEL if spacing is not None else size * 1.26)
+                before = (paragraph.space_before or 0) / EMU_PER_PIXEL
+                after = (paragraph.space_after or 0) / EMU_PER_PIXEL
+                paragraphs.append((paragraph, run, size, wrapped, leading, before, after))
+            total_height = sum(len(lines) * leading + before + after
+                               for _, _, _, lines, leading, before, after in paragraphs)
+            inner_height = height - (cell.margin_top + cell.margin_bottom) / EMU_PER_PIXEL
+            free_height = max(0, inner_height - total_height)
+            offset = (free_height / 2 if cell.vertical_anchor == MSO_ANCHOR.MIDDLE else
+                      free_height if cell.vertical_anchor == MSO_ANCHOR.BOTTOM else 0)
+            cursor_y = y + cell.margin_top / EMU_PER_PIXEL + offset
+            for paragraph, run, size, wrapped, leading, before, after in paragraphs:
+                cursor_y += before
+                if paragraph.alignment == PP_ALIGN.CENTER:
+                    text_x, anchor = left + cell.margin_left / EMU_PER_PIXEL + inner_width / 2, "middle"
+                elif paragraph.alignment == PP_ALIGN.RIGHT:
+                    text_x, anchor = left + width - cell.margin_right / EMU_PER_PIXEL, "end"
+                else:
+                    text_x, anchor = left + cell.margin_left / EMU_PER_PIXEL, "start"
                 for line in wrapped:
                     color = _color(run.font.color, "#20343A")
                     bold = "bold" if run.font.bold else "normal"
-                    graphics.append(f'<text x="{left + 12}" y="{baseline}" font-size="{size}" fill="{color}" '
-                                    f'font-weight="{bold}">{escape(line)}</text>')
-                    baseline += size * 1.26
+                    graphics.append(f'<text x="{text_x}" y="{cursor_y + size}" font-size="{size}" fill="{color}" '
+                                    f'text-anchor="{anchor}" font-weight="{bold}">{escape(line)}</text>')
+                    cursor_y += leading
+                cursor_y += after
             left += width
         y += height
     return "".join(graphics)
