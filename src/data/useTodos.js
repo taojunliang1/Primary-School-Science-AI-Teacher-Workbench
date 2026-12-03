@@ -1,13 +1,14 @@
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiMessage, todoApi } from './todoApi'
+import { persistRoleSession } from './workspaceApi'
 
 const tokenKey = 'science-workbench-session-v1'
 const legacyKey = 'science-workbench-demo-todos-v1'
 const priorities = ['normal', 'high', 'low']
 
-// 临时关闭登录弹窗开关：后续功能完善后改为 true（并在 .env 设置 AUTO_LOGIN=false）即可恢复登录界面
-export const LOGIN_DIALOG_ENABLED = false
+// 多角色模式必须使用独立登录；家庭门户不挂载本模块。
+export const LOGIN_DIALOG_ENABLED = true
 
 function readLegacy() {
   try {
@@ -44,6 +45,10 @@ export function useTodos(selectedDate, today) {
   const importedMarker = () => legacyKey + ':imported:' + teacher.value?.id + ':' + teacher.value?.username
   let token = ''
   let requestId = 0
+  let authId = 0
+  let disposed = false
+  const currentAuth = id => !disposed && id === authId
+  onBeforeUnmount(() => { disposed = true; ++authId; ++requestId; token = '' })
 
   const visibleTodos = computed(() => records.value[selectedDate.value] || [])
   const todayPendingCount = computed(() => records.value[today.value]?.filter(item => !item.done).length ?? null)
@@ -52,6 +57,8 @@ export function useTodos(selectedDate, today) {
   const progress = computed(() => visibleTodos.value.length ? Math.round(completedCount.value / visibleTodos.value.length * 100) : 0)
 
   function logout() {
+    if (disposed) return
+    ++authId
     ++requestId
     token = ''
     teacher.value = null
@@ -60,19 +67,26 @@ export function useTodos(selectedDate, today) {
     loginError.value = ''
     listError.value = ''
     loading.value = false
+    busy.value = false
+    signingIn.value = false
+    restoringSession.value = false
     todoInput.value = ''
     todoPriority.value = 'normal'
     try { sessionStorage.removeItem(tokenKey) } catch { /* session remains in memory */ }
   }
 
-  function adoptAccount(user) {
+  function adoptAccount(user, accessToken, authRun) {
+    if (!currentAuth(authRun)) return
+    if (user.role !== 'teacher') throw new Error('家长和学生请使用家校协同入口，不能登录教师工作台。')
+    token = accessToken
+    try { persistRoleSession(user.role,token) } catch { /* session remains in memory */ }
     teacher.value = user
     try { importAcknowledged.value = localStorage.getItem(importedMarker()) === '1' }
     catch { importAcknowledged.value = false }
   }
 
   function sessionExpired(error, requestToken) {
-    if (error.response?.status !== 401 || token !== requestToken) return false
+    if (disposed || error.response?.status !== 401 || token !== requestToken) return false
     if (!loginRequired.value) {
       void restoreSession()
       return true
@@ -83,7 +97,7 @@ export function useTodos(selectedDate, today) {
   }
 
   async function refresh() {
-    if (!teacher.value) return
+    if (disposed || !teacher.value) return
     const current = ++requestId
     const requestToken = token
     const dates = [...new Set([selectedDate.value, today.value])]
@@ -100,6 +114,8 @@ export function useTodos(selectedDate, today) {
   }
 
   async function restoreSession() {
+    if (disposed) return
+    const authRun = ++authId
     restoringSession.value = true
     loginError.value = ''
     let savedToken = ''
@@ -107,63 +123,71 @@ export function useTodos(selectedDate, today) {
     try {
       if (savedToken) {
         try {
-          const user = await todoApi.me(savedToken)
-          token = savedToken
-          adoptAccount(user)
+          const user = await todoApi.account(savedToken)
+          if (!currentAuth(authRun)) return
+          if (user.role !== 'teacher') { sessionStorage.removeItem(tokenKey); throw new Error('家长和学生请从家校协同入口登录。') }
+          adoptAccount(user,savedToken,authRun)
           return
         } catch (error) {
+          if (!currentAuth(authRun)) return
           if (error.response?.status !== 401) throw error
           try { sessionStorage.removeItem(tokenKey) } catch { /* storage unavailable */ }
         }
       }
       if (!loginRequired.value) {
         const result = await todoApi.devSession()
-        token = result.access_token
-        try { sessionStorage.setItem(tokenKey, token) } catch { /* session remains in memory */ }
-        adoptAccount(result.user)
+        if (!currentAuth(authRun)) return
+        adoptAccount(result.user,result.access_token,authRun)
       }
     } catch (error) {
+      if (!currentAuth(authRun)) return
       token = ''
       teacher.value = null
       if (error.response?.status === 401) {
         loginRequired.value = true
         loginError.value = '请输入教师账号登录后继续。'
-      } else loginError.value = apiMessage(error)
-    } finally { restoringSession.value = false }
+      } else loginError.value = error.response ? apiMessage(error) : error.message || apiMessage(error)
+    } finally { if (currentAuth(authRun)) restoringSession.value = false }
   }
   onMounted(restoreSession)
 
   watch([selectedDate, today, teacher], refresh)
 
   async function login() {
-    if (signingIn.value || !credentials.username.trim() || !credentials.password) return
+    if (disposed || signingIn.value || !credentials.username.trim() || !credentials.password) return
+    const authRun = ++authId
     signingIn.value = true
+    restoringSession.value = false
     loginError.value = ''
     try {
       const result = await todoApi.login({ username: credentials.username, password: credentials.password })
-      token = result.access_token
-      try { sessionStorage.setItem(tokenKey, token) } catch { /* session remains in memory */ }
-      adoptAccount(result.user)
-    } catch (error) { loginError.value = apiMessage(error) }
+      if (!currentAuth(authRun)) return
+      if (result.user.role !== 'teacher') throw new Error('这是家庭账号，请通过下方家校协同入口登录。')
+      adoptAccount(result.user,result.access_token,authRun)
+    } catch (error) { if (currentAuth(authRun)) loginError.value = error.response ? apiMessage(error) : error.message || apiMessage(error) }
     finally {
-      credentials.password = ''
-      signingIn.value = false
+      if (currentAuth(authRun)) {
+        credentials.password = ''
+        signingIn.value = false
+      }
     }
   }
 
   async function mutate(operation, success) {
-    if (!teacher.value || busy.value) return false
+    if (disposed || !teacher.value || busy.value) return false
     const requestToken = token
     busy.value = true
     try {
       const result = await operation(requestToken)
+      if (disposed || requestToken !== token) return false
       if (success) ElMessage.success(typeof success === 'function' ? success(result) : success)
       await refresh()
       return true
     } catch (error) {
+      if (disposed || requestToken !== token) return false
       if (!sessionExpired(error, requestToken)) ElMessage.error(apiMessage(error))
       return false
-    } finally { busy.value = false }
+    } finally { if (!disposed && requestToken === token) busy.value = false }
   }
 
   async function addTodo() {

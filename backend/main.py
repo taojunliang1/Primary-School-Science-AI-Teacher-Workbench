@@ -26,6 +26,8 @@ from .database import make_engine
 from .models import Todo, User
 from .rubrics import build_rubric_router
 from .diagnosis import build_diagnosis_router
+from .collaboration import build_collaboration_router
+from .school import build_school_router
 from .subjects import subject_catalog
 from .prep import build_prep_router
 from .prep_materials import build_material_router
@@ -63,6 +65,15 @@ def create_app(settings: Settings | None = None):
     media = MediaService(media_dir)
     ppt_master = PptMasterService(artifact_dir=artifact_root(), media=media)
 
+    @app.middleware("http")
+    async def private_api_responses(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/v1/"):
+            # Shared browsers must not reuse another account's student data or invitations.
+            response.headers.setdefault("Cache-Control", "private, no-store")
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     def get_db():
         with sessions() as session:
             yield session
@@ -74,7 +85,7 @@ def create_app(settings: Settings | None = None):
         return HTTPException(401, detail, headers={"WWW-Authenticate": "Bearer"})
 
     def default_teacher(db: Session) -> User:
-        user = db.scalar(select(User).order_by(User.id.asc()).limit(1))
+        user = db.scalar(select(User).where(User.role == "teacher").order_by(User.id.asc()).limit(1))
         if user:
             return user
         user = User(username="teacher", name="张老师", password_hash=dummy_hash)
@@ -90,10 +101,8 @@ def create_app(settings: Settings | None = None):
             "iss": ISSUER, "aud": AUDIENCE,
         }, settings.jwt_secret, algorithm="HS256")
 
-    def current_user(db: DB, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+    def strict_user(db: DB, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
         if not credentials:
-            if settings.auto_login:
-                return default_teacher(db)
             raise unauthorized()
         try:
             claims = jwt.decode(
@@ -104,14 +113,34 @@ def create_app(settings: Settings | None = None):
             if not 1 <= user_id <= 2147483647:
                 raise ValueError
         except (jwt.InvalidTokenError, ValueError, TypeError):
-            if settings.auto_login:
-                return default_teacher(db)
             raise unauthorized("登录已失效，请重新登录")
         user = db.get(User, user_id)
         if not user:
-            if settings.auto_login:
-                return default_teacher(db)
             raise unauthorized("登录已失效，请重新登录")
+        return user
+
+    def strict_teacher(user: Annotated[User, Depends(strict_user)]):
+        if user.role != "teacher":
+            raise HTTPException(403, "此功能仅供教师使用，请进入家校空间")
+        return user
+
+    def development_login_allowed(db: Session):
+        # A shared workspace or family account ends the legacy single-user demo.
+        # Even a mistakenly retained AUTO_LOGIN flag cannot expose teacher data.
+        from .collaboration_models import TeacherWorkspace
+        return (settings.auto_login
+                and db.scalar(select(User.id).where(User.role != "teacher").limit(1)) is None
+                and db.scalar(select(TeacherWorkspace.id).limit(1)) is None)
+
+    def current_user(db: DB, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        if credentials:
+            user = strict_user(db, credentials)
+        elif development_login_allowed(db):
+            user = default_teacher(db)
+        else:
+            raise unauthorized()
+        if user.role != "teacher":
+            raise HTTPException(403, "此功能仅供教师使用，请进入家校空间")
         return user
 
     Teacher = Annotated[User, Depends(current_user)]
@@ -142,7 +171,7 @@ def create_app(settings: Settings | None = None):
 
     @api.post("/auth/dev-session", response_model=LoginResult)
     def dev_session(response: Response, db: DB):
-        if not settings.auto_login:
+        if not development_login_allowed(db):
             raise unauthorized()
         user = default_teacher(db)
         token = issue_token(user.id, hours=24 * 7)
@@ -151,6 +180,11 @@ def create_app(settings: Settings | None = None):
 
     @api.get("/auth/me", response_model=UserView)
     def me(user: Teacher):
+        return user
+
+    @api.get("/auth/account", response_model=UserView)
+    def account(response: Response, user: Annotated[User, Depends(strict_user)]):
+        response.headers["Cache-Control"] = "no-store"
         return user
 
     @api.get("/chat/skills")
@@ -263,7 +297,7 @@ def create_app(settings: Settings | None = None):
                     raise ValueError
                 user_id = int(claims["sub"])
             except (jwt.InvalidTokenError, ValueError, TypeError):
-                if settings.auto_login:
+                if development_login_allowed(db):
                     user_id = default_teacher(db).id
                 else:
                     raise unauthorized("下载链接已过期，请在文件卡片上重新点击下载")
@@ -344,6 +378,9 @@ def create_app(settings: Settings | None = None):
     api.include_router(build_diagnosis_router(get_db, current_user, settings.deepseek_api_key, ppt_master))
     api.include_router(build_schedule_router(get_db, current_user))
     api.include_router(build_material_router(current_user, settings.deepseek_api_key))
+    api.include_router(build_collaboration_router(get_db, strict_teacher, strict_user, ppt_master,
+                                                lambda user: issue_token(user.id)))
+    api.include_router(build_school_router(get_db, strict_user, settings.deepseek_api_key, ppt_master))
     app.include_router(api)
     if settings.serve_frontend and (ROOT / "dist" / "index.html").is_file():
         app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="frontend")

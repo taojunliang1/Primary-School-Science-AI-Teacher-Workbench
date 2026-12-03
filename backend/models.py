@@ -30,6 +30,7 @@ class User(Record, Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     name: Mapped[str] = mapped_column(String(80))
     avatar: Mapped[str | None] = mapped_column(String(512))
+    role: Mapped[str] = mapped_column(String(16), default="teacher", server_default="teacher")
 
 
 class Todo(Record, TeacherOwned, Base):
@@ -115,6 +116,7 @@ class SchoolClass(Record, TeacherOwned, Base):
     class_name: Mapped[str] = mapped_column(String(80))
     grade: Mapped[str] = mapped_column(String(24))
     student_count: Mapped[int] = mapped_column(Integer, default=0)
+    workspace_id: Mapped[int | None] = mapped_column(ForeignKey("teacher_workspaces.id", ondelete="CASCADE"), index=True)
 
 
 class Student(Record, Base):
@@ -170,3 +172,8 @@ class LessonDiagnosis(Record, TeacherOwned, Base):
     content: Mapped[dict] = mapped_column(JSON)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
     appended_revision: Mapped[int | None] = mapped_column(Integer)
+
+
+# Register the additional tables on the same SQLAlchemy metadata for migrations.
+from . import collaboration_models as _collaboration_models
+from . import school_models as _school_models

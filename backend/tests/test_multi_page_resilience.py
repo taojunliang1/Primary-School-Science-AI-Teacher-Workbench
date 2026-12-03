@@ -244,8 +244,8 @@ def test_auto_login_dev_session_allows_seamless_entry_when_enabled(tmp_path, mon
         dev = client.post("/api/v1/auth/dev-session")
         assert dev.status_code == 200
         assert dev.json()["user"]["username"] == "teacher"
-        # Unauthenticated or placeholder-token calls also resolve cleanly while auto_login is active
+        # Isolated legacy demo may omit auth; an invalid token never gains teacher privileges.
         todos = client.get("/api/v1/todos", params={"date": "2026-12-02"})
         assert todos.status_code == 200
         lessons = client.get("/api/v1/prep/lessons", headers={"Authorization": "Bearer auto-session"})
-        assert lessons.status_code == 200
+        assert lessons.status_code == 401

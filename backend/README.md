@@ -3,7 +3,7 @@
 从项目根目录执行以下操作。实际运行使用 MySQL；SQLite 仅用于开发或隔离测试。
 
 1. 在 MySQL 8 中创建空数据库 `science_workbench`，编码用 `utf8mb4`，为项目创建专用账号并授予该库的权限。不要使用 MySQL 管理员账号连接应用。
-2. 将根目录的 `.env.example` 复制为 `.env`，填写 `DATABASE_URL` 和随机生成的 `JWT_SECRET`。数据库密码包含特殊字符时，在 URL 中进行百分号编码。环境文件不提交到 Git。
+2. 将根目录的 `.env.example` 复制为 `.env`，填写 `DATABASE_URL` 和随机生成的 `JWT_SECRET`，保持 `AUTO_LOGIN=false`。数据库密码包含特殊字符时，在 URL 中进行百分号编码。环境文件不提交到 Git。
 3. 安装依赖、迁移数据库、创建一个教师账号并启动：
 
 ```powershell
@@ -14,7 +14,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn backend.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-教师密码由创建账号命令交互读取。没有预置通用密码，也没有公开注册接口。JWT 登录有效期为 8 小时；退出会清除当前标签页的登录状态。
+初始教师密码由创建账号命令交互读取，没有预置通用密码。后续教师、家长、学生通过教师发出的有效邀请注册独立账号，或用身份匹配的已有账号接受邀请；不提供无邀请自由注册。邀请有有效期、只能使用一次，也可撤销。JWT 登录有效期为 8 小时；退出会清除当前标签页的登录状态。
+
+家校协同必须关闭自动登录。新协作与家校接口始终要求真实 JWT，不会回退为默认教师身份。家长和学生只能查看已关联学生的作业与已发布反馈，不能访问教师待办、个人备课、AI 对话或他人的照片。协作空间的所有者管理教师成员，编辑者可维护共享文件和作业，查看者只能读取；移除成员或家庭关联后，后续请求即失去相应访问权限。
 
 启动 Vite 后在 `http://127.0.0.1:5173/` 登录。若已经执行 `npm run build`，也可以直接从 FastAPI 的 `http://127.0.0.1:8000/` 打开构建后的网页。两种地址的浏览器本地数据分开存放。
 
@@ -23,7 +25,8 @@ python -m venv .venv
 | 路径（前缀 `/api/v1`） | 用途 |
 | --- | --- |
 | `GET /health` | 检查 API 能否连接数据库 |
-| `POST /auth/login`、`GET /auth/me` | 登录、查看当前账号 |
+| `POST /auth/login`、`GET /auth/account` | 三类独立账号登录、查看身份；登录结果含 `user.role` |
+| `GET /auth/me` | 查看当前教师账号；不向家长、学生开放 |
 | `GET /todos?date=YYYY-MM-DD`、`POST /todos` | 按日期读取、创建待办 |
 | `GET /todos/{id}`、`PATCH /todos/{id}`、`DELETE /todos/{id}` | 读取、修改、删除单条待办 |
 | `POST /todos/complete?date=...`、`DELETE /todos/completed?date=...` | 批量完成、清除指定日期已完成待办 |
@@ -40,8 +43,33 @@ python -m venv .venv
 | `PUT /prep/lessons/{id}/diagnoses/{diagnosisId}` | 教师核对转录、证据、判定后确认 |
 | `POST /prep/lessons/{id}/diagnoses/{diagnosisId}/append` | 将讲评页追加为课件新版本 |
 | `GET /prep/lessons/{id}/diagnoses/{diagnosisId}/feedback.png` | 下载已确认诊断的成长反馈卡，另支持 SVG |
+| `GET/POST /collaboration/workspaces` | 查看、创建教师协作空间 |
+| `/collaboration/workspaces/{id}/members`、`/collaboration/workspaces/{id}/invitations` | 管理教师成员与邀请 |
+| `POST /collaboration/invitations/register`、`POST /collaboration/invitations/accept` | 凭有效邀请注册或接受邀请，不接收未获邀请的注册 |
+| `/collaboration/workspaces/{id}/files`、`/collaboration/files/{id}` | 共享文件、不可变历史版本、版本恢复、留言与鉴权下载 |
+| `/school/workspaces/{id}/classes`、`/school/classes/{id}/students` | 班级与学生名单、分组信息 |
+| `POST /school/students/{id}/invitations` | 为指定学生邀请独立家长或学生账号 |
+| `/school/classes/{id}/assignments`、`POST /school/assignments/{id}/publish` | 编写题目、参考答案和知识点，发布作业 |
+| `GET /school/family/students`、`GET /school/students/{id}/assignments` | 家庭端查看本人关联学生及已发布作业 |
+| `/school/students/{studentId}/assignments/{assignmentId}/submissions` | 查询历史提交，主动提交文字或照片，重交生成新记录 |
+| `POST /school/submissions/{id}/ai-review`、`PUT /school/submissions/{id}/review` | AI 逐题证据草稿、教师核对修正并发布反馈 |
+| `POST /school/feedback/{id}/ack`、`/school/submissions/{id}/comments` | 家庭确认已读、围绕本次作业留言 |
+| `GET /school/classes/{id}/analysis`、`POST /school/classes/{id}/analysis/ai` | 班级知识点去重统计及基于聚合证据的 AI 讲评建议 |
+| `GET /school/students/{id}/analysis` | 单个学生的知识点与跨作业频次，家庭端不返回同学或班级建议 |
 
-课表、备课包、课件版本、量表及照片诊断已提供业务接口；班级、学生、AI 任务、传统实验报告和科创作品仍主要是预留基础表。当前迁移版本为 0006，升级前请备份数据库及生成文件；详细照片诊断数据边界见 [本次实施记录](../docs/2026-12-03-跨学科与实验诊断闭环实施评估.md)。
+课表、备课包、课件版本、量表、照片诊断、教师共享文件、班级学生及家校作业已提供业务接口。AI 任务基础表、传统实验报告表和科创作品表不代表完整的独立业务模块已经交付。当前迁移版本为 **0008**：0007 引入账号角色、教师空间和共享文件版本，0008 引入班级空间关联、家庭关系、作业提交和反馈历史。升级前须备份数据库及完整文件目录。
+
+### 家校作业与教师确认
+
+教师在协作空间内创建班级、学生，并为家长或学生发出邀请。学生账号只关联本人，家长可以关联多个获邀孩子。作业包含题目、参考答案及稳定的知识点 ID；发布后保持题目快照不变，修改内容应新建作业。家庭端不返回参考答案字段，也不能查看未发布作业。
+
+每次提交支持文字和最多 2 张 JPEG/PNG/WebP 照片，每张最多 5 MB、2000 万像素。后端解码、缩放并去除 EXIF，照片仅通过鉴权接口读取。选择附件不会自动调用模型；提交者明确同意 AI 处理后，教师还需主动触发 AI 批改。未同意时可人工核对发布。
+
+AI 必须按题号提供可核对原文：引文来自提交文字或指定照片转录，看不清或缺少证据标为 `insufficient`，不凭空判错、不给总分或排名。结果先存教师草稿，教师编辑并发布后家庭端才可见。准备新的草稿时，先前已发布反馈继续保留；重交生成独立尝试，不覆盖旧照片或反馈。家长可确认已读、在该次作业下留言。统计只使用每份作业、每名学生的最新提交及教师已发布结果，同一学生在同一知识点不因重复题目、重交而重复计数；未核对和证据不足单独列出。
+
+作业、批改和共享文件更新使用版本校验，过期修改返回 409。模型请求期间释放数据库事务，结果返回后再次核对身份、权限及最新提交，避免成员被移除或学生重交后保存过期结果。共享协作是版本化文件和留言，不是实时同时编辑器。
+
+班级 AI 讲评建议只接收匿名聚合统计，属于待教师核对的教学建议，不会自动成为学生正式评价或向家长发布。“证据不足”只说明本次材料不足，不能据此推断练习量、能力、态度或家庭原因；未提交、未核对也不能当作不会。建议应先补充证据，或在教师确认器材、安全及控制条件后实施活动，不把未观察的现象或未经支持的实验条件写成事实。提示约束不能保证模型绝不失误，教师仍需对照原始记录核实；接口返回 `reviewNotice` 提醒使用边界。
 
 在项目根目录的本地 `.env` 设置 `DEEPSEEK_API_KEY`，重启 FastAPI。在首页登录后进入「AI 对话」发送文字，即可使用 DeepSeek。会话历史保存在浏览器，请求发送近期文字和本轮选中的图片。Flash 支持图片分析；PDF/DOCX 会通过后端提取文字，TXT/CSV 读取文字后作为本轮参考资料发送给模型，每份文档最多 5 MB。长文档只发送预算内摘录并显示范围提示，刷新后丢失原文件的附件需重新选择；XLSX 请先转为 CSV。密钥由后端读取，FastAPI 需要能直接通过 HTTPS 访问 `api.deepseek.com`。
 
@@ -54,7 +82,21 @@ FastAPI 直接连接 DeepSeek，并调用项目内置工具。运行网站只需
 - 明确要求生成课件时，后端用所选 DeepSeek 模型逐页策划、编写结构化内容和审稿，检查页数、板书密度、图解标注和教师备注后才导出可编辑的 16:9 PPTX。支持可编辑原理图、过程、对照、实验、重点数值和课堂迁移等版式。开启「联网搜索」后，观察页可以查找公开配图；找图失败时保留观察文字并在回复中说明。
 - `search_web` 仅在聊天界面勾选「联网搜索」时可用。成功请求按 DeepSeek 搜索用量计费。
 
-PPTX 和配图分别默认保存到 `backend/artifacts/<教师ID>/` 与 `backend/media/<教师ID>/`。可用 `SKILL_ARTIFACT_DIR` 和 `SKILL_MEDIA_DIR` 自定义存放目录。
+### 文件存储、备份与回退
+
+可用 `SKILL_ARTIFACT_DIR` 和 `SKILL_MEDIA_DIR` 自定义存放目录，默认结构如下：
+
+| 目录 | 保存内容 |
+| --- | --- |
+| `backend/artifacts/<教师ID>/` | PPTX、元数据及可编辑源 JSON；历史版本会引用这些文件 |
+| `backend/artifacts/.diagnosis-photos/` | 教师个人实验记录诊断照片，不与家校作业自动共享 |
+| `backend/artifacts/.homework-photos/` | 家校作业的私有规范化照片，提交记录引用其存储 ID |
+| `backend/artifacts/.collaboration-files/` | 按空间与随机存储 ID 保存的不可变共享文件版本 |
+| `backend/media/` | 课堂配图及相关素材 |
+
+**备份整个 artifact 根目录，包含所有以点开头的子目录和其他运行文件。不要只复制 PPTX、教师数字目录，或使用遗漏隐藏目录的通配符。** 同时备份完整 media 目录、同一时间点的 MySQL 逻辑备份、对应源码版本与私下保存的环境配置。暂停业务写入后再取得一致快照；只备份数据库无法恢复照片和共享版本，只有文件也无法恢复账号与权限关系。浏览器保存的会话等本地数据不包含在数据库备份内。
+
+不得将 **0008 新数据库直接交给旧代码运行**：旧代码可能不了解家庭角色及访问边界，不能以代码能启动作为权限安全依据。回退应在独立数据库和独立文件目录中恢复改造前的配套备份，再使用对应旧源码验证；保留现有系统及新数据供后续迁移。0008 在已有家庭账号、空间班级或家校业务记录时拒绝破坏性降级；0007 也会阻止含家庭账号的角色字段降级。这些保护不能代替完整备份，不要通过手工删账号或删表绕过。容器备份与部署步骤见 [部署说明](../deploy/README.md)。
 
 运行接口测试：
 

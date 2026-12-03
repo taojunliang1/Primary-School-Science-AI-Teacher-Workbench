@@ -7,6 +7,7 @@ export const todoApi = {
   login: async credentials => (await api.post('/auth/login', credentials)).data,
   devSession: async () => (await api.post('/auth/dev-session')).data,
   me: async token => (await api.get('/auth/me', config(token))).data,
+  account: async token => (await api.get('/auth/account', config(token))).data,
   list: async (token, date) => (await api.get('/todos', config(token, { date }))).data,
   create: async (token, data) => (await api.post('/todos', data, config(token))).data,
   update: async (token, id, data) => (await api.patch('/todos/' + id, data, config(token))).data,

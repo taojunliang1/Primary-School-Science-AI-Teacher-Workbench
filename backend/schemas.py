@@ -18,6 +18,7 @@ class UserView(BaseModel):
     id: int
     username: str
     name: str
+    role: Literal["teacher", "parent", "student"] = "teacher"
 
 
 class LoginResult(BaseModel):

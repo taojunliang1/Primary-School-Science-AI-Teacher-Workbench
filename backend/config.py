@@ -32,7 +32,7 @@ class Settings:
         secret = os.getenv("JWT_SECRET", "")
         if len(secret.encode()) < 32 or secret.startswith("REPLACE_"):
             raise RuntimeError("请在 .env 中设置至少 32 字节的随机 JWT_SECRET。")
-        auto_login = os.getenv("AUTO_LOGIN", "true").strip().lower() not in {"0", "false", "no", "off"}
+        auto_login = os.getenv("AUTO_LOGIN", "false").strip().lower() not in {"0", "false", "no", "off"}
         return cls(
             url,
             secret,

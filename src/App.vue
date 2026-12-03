@@ -11,6 +11,7 @@ import {
 import { timetableDays, timetableRows } from './data/timetable'
 import { useTodos } from './data/useTodos'
 import { apiMessage } from './data/todoApi'
+import { familyRoute } from './data/workspaceApi'
 import { applyAccountSchedule, collectScheduleCells, courseType, prepSlotKey, scheduleApi } from './data/scheduleApi'
 import SlidesWorkspace from './components/SlidesWorkspace.vue'
 import TeachingPrepWorkspace from './components/TeachingPrepWorkspace.vue'
@@ -19,6 +20,8 @@ const LibraryWorkspace = defineAsyncComponent(() => import('./components/Library
 const ChatWorkspace = defineAsyncComponent(() => import('./components/ChatWorkspace.vue'))
 const RubricWorkspace = defineAsyncComponent(() => import('./components/RubricWorkspace.vue'))
 const AiPrepWorkspace = defineAsyncComponent(() => import('./components/AiPrepWorkspace.vue'))
+const TeacherCollaborationWorkspace = defineAsyncComponent(() => import('./components/TeacherCollaborationWorkspace.vue'))
+const HomeSchoolWorkspace = defineAsyncComponent(() => import('./components/HomeSchoolWorkspace.vue'))
 
 const now = ref(new Date())
 const teacherName = computed(() => todoTeacher.value?.name || '张老师')
@@ -191,11 +194,13 @@ const navigation = [
     { label: '教学案例', icon: VideoPlay, key: 'cases' },
     { label: '教研论文', icon: Reading, key: 'papers' },
     { label: '心得体会', icon: Notebook, key: 'reflections' },
-    { label: '班级管理', icon: User, key: 'classes', lab: true },
-    { label: '实验报告批改', icon: View, key: 'reports', lab: true },
     { label: '课后复盘', icon: Collection, key: 'review', lab: true },
     { label: '科技创新大赛', icon: Trophy, key: 'competition', lab: true },
     { label: '作品集锦', icon: Collection, key: 'works', lab: true },
+  ] },
+  { group: '协作与家校', icon: User, items: [
+    { label: '教师协作空间', icon: Collection, key: 'collaboration' },
+    { label: '家校协同与作业', icon: User, key: 'school' },
   ] },
   { group: 'AI 多模态助手', icon: ChatDotRound, items: [
     { label: 'AI 对话', icon: ChatDotRound, key: 'chat' },
@@ -211,7 +216,7 @@ const skillPrompts = {
 }
 
 const sidebarCollapsed = ref(false)
-const workbenchPages = ['prep', 'slides', 'inquiry', 'cases', 'papers', 'reflections', 'chat', 'rubrics']
+const workbenchPages = ['prep', 'slides', 'inquiry', 'cases', 'papers', 'reflections', 'chat', 'rubrics', 'collaboration', 'school']
 const slideImport = ref(null)
 const pageFromHash = () => {
   const key = window.location.hash.slice(1)
@@ -219,6 +224,7 @@ const pageFromHash = () => {
 }
 const activePage = ref(pageFromHash())
 const rubricWorkspace = ref(null)
+const collaborationWorkspace = ref(null), schoolWorkspace = ref(null)
 let rubricNavigationPending = false
 const mobileSidebarOpen = ref(false)
 const mobileSearchOpen = ref(false)
@@ -244,16 +250,17 @@ function openMobileNav() {
 }
 
 async function canNavigateFromRubric(target) {
-  if (target === 'rubrics' || activePage.value !== 'rubrics' || !rubricWorkspace.value) return true
+  const current = {rubrics:rubricWorkspace.value,collaboration:collaborationWorkspace.value,school:schoolWorkspace.value}[activePage.value]
+  if (target === activePage.value || !current) return true
   if (rubricNavigationPending) return false
   rubricNavigationPending = true
-  try { return await rubricWorkspace.value.canLeave() }
+  try { return await current.canLeave() }
   finally { rubricNavigationPending = false }
 }
 
 async function openFeature(key, label) {
   const target = skillPrompts[key] ? 'chat' : key === 'todos' ? 'home' : key
-  if (activePage.value === 'rubrics' && workbenchPages.includes(target) && !await canNavigateFromRubric(target)) return
+  if (['rubrics','collaboration','school'].includes(activePage.value) && ['home',...workbenchPages].includes(target) && !await canNavigateFromRubric(target)) return
   mobileSidebarOpen.value = false
   if (skillPrompts[key]) {
     chatPrompt.value = { text: skillPrompts[key], model: 'general' }
@@ -295,11 +302,13 @@ function openPrepFromDraft(context) {
 }
 
 async function syncPageFromHash() {
+  if (familyRoute(window.location.hash)) return
   const target = pageFromHash()
   if (target === activePage.value) return
   if (!await canNavigateFromRubric(target)) { window.location.hash = activePage.value; return }
   activePage.value = target
 }
+defineExpose({ canLeave: () => canNavigateFromRubric('__leave_teacher_app') })
 let clockTimer
 function searchShortcut(event) {
   if (todoTeacher.value && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -557,6 +566,8 @@ function openTaskResult() {
       <KeepAlive :key="todoTeacher?.id || 'rubric-guest'">
         <RubricWorkspace v-if="activePage === 'rubrics' && todoTeacher" :key="todoTeacher.id" ref="rubricWorkspace" :get-token="getChatToken" @open-prep="openFeature('prep', 'AI 备课中心')" />
       </KeepAlive>
+      <TeacherCollaborationWorkspace v-if="activePage === 'collaboration' && todoTeacher" :key="todoTeacher.id" ref="collaborationWorkspace" :get-token="getChatToken"/>
+      <HomeSchoolWorkspace v-if="activePage === 'school' && todoTeacher" :key="todoTeacher.id" ref="schoolWorkspace" :get-token="getChatToken"/>
       <TeachingPrepWorkspace v-if="activePage === 'inquiry'" :key="activePage" :mode="activePage"
         @ai-prep="openPrepFromDraft" @back="openFeature('home', '工作台首页')" />
       <LibraryWorkspace v-else-if="['cases', 'papers', 'reflections'].includes(activePage)" :key="activePage" :mode="activePage" @back="openFeature('home', '工作台首页')" />
@@ -672,6 +683,7 @@ function openTaskResult() {
       </el-input>
       <p v-if="loginError" class="workbench-login-error" role="alert">{{ loginError }}</p>
       <el-button class="workbench-login-submit" native-type="submit" type="primary" :loading="signingIn">登录</el-button>
+      <div class="collab-row"><a href="#family">家长 / 学生入口</a><a href="#join">凭邀请注册或加入</a></div>
     </form>
   </el-dialog>
 </template>
