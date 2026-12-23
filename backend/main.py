@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -28,6 +29,8 @@ from .rubrics import build_rubric_router
 from .diagnosis import build_diagnosis_router
 from .collaboration import build_collaboration_router
 from .school import build_school_router
+from .mistakes import archive_due_reports, build_mistake_router
+from .practice import build_practice_router
 from .subjects import subject_catalog
 from .prep import build_prep_router
 from .prep_materials import build_material_router
@@ -52,10 +55,32 @@ def create_app(settings: Settings | None = None):
     sessions = sessionmaker(engine, expire_on_commit=False)
     dummy_hash = password_hash.hash("not-a-valid-account-password")
 
+    def archive_reports():
+        with sessions() as db:
+            return archive_due_reports(db)
+
+    async def run_archives(stop):
+        while not stop.is_set():
+            try:
+                await asyncio.to_thread(archive_reports)
+            except Exception:
+                log.exception("错题报告归档未完成，将在下一次检查时重试")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=3600)
+            except asyncio.TimeoutError:
+                pass
+
     @asynccontextmanager
     async def lifespan(_app):
-        yield
-        engine.dispose()
+        stop = asyncio.Event()
+        worker = asyncio.create_task(run_archives(stop)) if settings.archive_reports else None
+        try:
+            yield
+        finally:
+            stop.set()
+            if worker:
+                await worker
+            engine.dispose()
 
     app = FastAPI(title="小学科学 AI 教师工作台 API", version="0.1.0", lifespan=lifespan)
     api = APIRouter(prefix="/api/v1")
@@ -381,6 +406,8 @@ def create_app(settings: Settings | None = None):
     api.include_router(build_collaboration_router(get_db, strict_teacher, strict_user, ppt_master,
                                                 lambda user: issue_token(user.id)))
     api.include_router(build_school_router(get_db, strict_user, settings.deepseek_api_key, ppt_master))
+    api.include_router(build_mistake_router(get_db, strict_user, settings.deepseek_api_key))
+    api.include_router(build_practice_router(get_db, strict_user, settings.deepseek_api_key))
     app.include_router(api)
     if settings.serve_frontend and (ROOT / "dist" / "index.html").is_file():
         app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="frontend")

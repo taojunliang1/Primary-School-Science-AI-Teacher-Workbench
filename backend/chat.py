@@ -177,12 +177,13 @@ async def collect_deepseek_text(client, key, model, messages, **options):
     return "".join(parts)
 
 
-async def request_deepseek_json(key, model, messages, *, max_tokens):
+async def request_deepseek_json(key, model, messages, *, max_tokens, thinking=False):
     if not key:
         raise HTTPException(503, "DeepSeek 尚未配置，请检查后端设置")
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15), trust_env=False) as client:
         reply = await collect_deepseek_text(
             client, key, model, messages, json_output=True, max_tokens=max_tokens,
+            thinking=thinking, effort="high" if thinking else "low",
         )
     try:
         return extract_json_object(reply)

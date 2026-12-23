@@ -16,6 +16,8 @@ import { applyAccountSchedule, collectScheduleCells, courseType, prepSlotKey, sc
 import SlidesWorkspace from './components/SlidesWorkspace.vue'
 import TeachingPrepWorkspace from './components/TeachingPrepWorkspace.vue'
 import TodayWorkflow from './components/TodayWorkflow.vue'
+import TeachingDesk from './components/TeachingDesk.vue'
+const MistakeWorkspace = defineAsyncComponent(() => import('./components/MistakeWorkspace.vue'))
 const LibraryWorkspace = defineAsyncComponent(() => import('./components/LibraryWorkspace.vue'))
 const ChatWorkspace = defineAsyncComponent(() => import('./components/ChatWorkspace.vue'))
 const RubricWorkspace = defineAsyncComponent(() => import('./components/RubricWorkspace.vue'))
@@ -179,6 +181,7 @@ async function toggleTimetableMark(rowIndex, dayIndex, event) {
 
 const navigation = [
   { label: 'AI 教学工作台', icon: HomeFilled, key: 'home' },
+  { label: 'AI 错题与练习', icon: DataAnalysis, key: 'mistakes' },
   { group: 'AI 备课中心', icon: MagicStick, items: [
     { label: '备课包与课件精修', icon: MagicStick, key: 'prep' },
     { label: '科学课件生成', icon: Document, key: 'slides' },
@@ -216,7 +219,24 @@ const skillPrompts = {
 }
 
 const sidebarCollapsed = ref(false)
-const workbenchPages = ['prep', 'slides', 'inquiry', 'cases', 'papers', 'reflections', 'chat', 'rubrics', 'collaboration', 'school']
+const workbenchPages = ['prep', 'slides', 'inquiry', 'cases', 'papers', 'reflections', 'chat', 'rubrics', 'collaboration', 'school', 'mistakes']
+const mistakeWorkspace = ref(null), mistakeRequest = ref(null)
+const classicHome = ref(localStorage.getItem('science-desk-home') === 'classic')
+function toggleHome() {
+  classicHome.value = !classicHome.value
+  localStorage.setItem('science-desk-home', classicHome.value ? 'classic' : 'ai')
+}
+async function openMistakes(request = {}) {
+  if (!await canNavigateFromRubric('mistakes')) return
+  mistakeRequest.value = request
+  activePage.value = 'mistakes'
+  window.location.hash = 'mistakes'
+  window.scrollTo({ top: 0 })
+}
+function askFromDesk(request) {
+  chatPrompt.value = request
+  openFeature('chat', 'AI 对话')
+}
 const slideImport = ref(null)
 const pageFromHash = () => {
   const key = window.location.hash.slice(1)
@@ -250,7 +270,7 @@ function openMobileNav() {
 }
 
 async function canNavigateFromRubric(target) {
-  const current = {rubrics:rubricWorkspace.value,collaboration:collaborationWorkspace.value,school:schoolWorkspace.value}[activePage.value]
+  const current = {rubrics:rubricWorkspace.value,collaboration:collaborationWorkspace.value,school:schoolWorkspace.value,mistakes:mistakeWorkspace.value}[activePage.value]
   if (target === activePage.value || !current) return true
   if (rubricNavigationPending) return false
   rubricNavigationPending = true
@@ -258,9 +278,13 @@ async function canNavigateFromRubric(target) {
   finally { rubricNavigationPending = false }
 }
 
+async function logoutTeacher() {
+  if (await canNavigateFromRubric('__logout')) await logoutTodos()
+}
+
 async function openFeature(key, label) {
   const target = skillPrompts[key] ? 'chat' : key === 'todos' ? 'home' : key
-  if (['rubrics','collaboration','school'].includes(activePage.value) && ['home',...workbenchPages].includes(target) && !await canNavigateFromRubric(target)) return
+  if (['rubrics','collaboration','school','mistakes'].includes(activePage.value) && ['home',...workbenchPages].includes(target) && !await canNavigateFromRubric(target)) return
   mobileSidebarOpen.value = false
   if (skillPrompts[key]) {
     chatPrompt.value = { text: skillPrompts[key], model: 'general' }
@@ -273,6 +297,7 @@ async function openFeature(key, label) {
     return
   }
   if (workbenchPages.includes(key)) {
+    if (key === 'mistakes') mistakeRequest.value = null
     if (key === 'prep') {
       selectedPrepSlot.value = null
       prepContext.value = null
@@ -299,6 +324,15 @@ function insertChatIntoSlides(material) {
 function openPrepFromDraft(context) {
   openFeature('prep', 'AI 备课中心')
   prepContext.value = context
+}
+
+async function prepareReview(context) {
+  if (!await canNavigateFromRubric('prep')) return
+  selectedPrepSlot.value = null
+  prepContext.value = context
+  activePage.value = 'prep'
+  window.location.hash = 'prep'
+  window.scrollTo({ top: 0 })
 }
 
 async function syncPageFromHash() {
@@ -449,6 +483,7 @@ watch(() => todoTeacher.value?.id, id => {
   prepLinkRequest++
   prepLinkStatus.value = 'loading'
   chatPrompt.value = null
+  mistakeRequest.value = null
   recentPrepTask.value = null
   prepGeneration.value = ''
   selectedPrepSlot.value = null
@@ -534,13 +569,13 @@ function openTaskResult() {
           </el-popover>
           <el-tooltip content="通知中心将在后续阶段开放" placement="bottom"><button class="icon-button notification-btn" type="button" @click="openFeature('notifications', '通知中心')"><el-icon><Bell /></el-icon><i /></button></el-tooltip>
           <el-dropdown trigger="click">
-            <button class="user-trigger" type="button"><span class="avatar">鹤</span><span class="user-name">{{ teacherName }}</span><el-icon><ArrowDown /></el-icon></button>
+            <button class="user-trigger" type="button"><span class="avatar">{{ teacherName.slice(0,1) }}</span><span class="user-name">{{ teacherName }}</span><el-icon><ArrowDown /></el-icon></button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item :icon="User" @click="openFeature('profile', '个人资料')">个人资料</el-dropdown-item>
                 <el-dropdown-item :icon="Aim" @click="toggleTheme">{{ theme === 'science' ? '切换至原配色' : '切换至青绿主题' }}</el-dropdown-item>
                 <el-dropdown-item :icon="Setting" @click="openFeature('settings', '系统设置')">系统设置</el-dropdown-item>
-                <el-dropdown-item v-if="loginRequired" divided :disabled="todoBusy" @click="logoutTodos">退出登录</el-dropdown-item>
+                <el-dropdown-item v-if="loginRequired" divided :disabled="todoBusy" @click="logoutTeacher">退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -567,12 +602,15 @@ function openTaskResult() {
         <RubricWorkspace v-if="activePage === 'rubrics' && todoTeacher" :key="todoTeacher.id" ref="rubricWorkspace" :get-token="getChatToken" @open-prep="openFeature('prep', 'AI 备课中心')" />
       </KeepAlive>
       <TeacherCollaborationWorkspace v-if="activePage === 'collaboration' && todoTeacher" :key="todoTeacher.id" ref="collaborationWorkspace" :get-token="getChatToken"/>
-      <HomeSchoolWorkspace v-if="activePage === 'school' && todoTeacher" :key="todoTeacher.id" ref="schoolWorkspace" :get-token="getChatToken"/>
+      <HomeSchoolWorkspace v-if="activePage === 'school' && todoTeacher" :key="todoTeacher.id" ref="schoolWorkspace" :get-token="getChatToken" @mistakes="openMistakes"/>
+      <MistakeWorkspace v-if="activePage === 'mistakes' && todoTeacher" :key="todoTeacher.id" ref="mistakeWorkspace" :get-token="getChatToken" :account-id="todoTeacher.id" :initial="mistakeRequest" @open="openFeature" @prep="prepareReview"/>
       <TeachingPrepWorkspace v-if="activePage === 'inquiry'" :key="activePage" :mode="activePage"
         @ai-prep="openPrepFromDraft" @back="openFeature('home', '工作台首页')" />
       <LibraryWorkspace v-else-if="['cases', 'papers', 'reflections'].includes(activePage)" :key="activePage" :mode="activePage" @back="openFeature('home', '工作台首页')" />
       <main v-else-if="activePage === 'home'" class="dashboard">
-        <section class="welcome-banner" aria-label="今日欢迎">
+        <TeachingDesk v-if="!classicHome && todoTeacher" :key="todoTeacher.id" :account-id="todoTeacher.id" :get-token="getChatToken" :teacher="teacherName" :courses="scheduleLoading || scheduleError ? null : todayCourses.length" :pending="todoError ? null : todayPendingCount" @classic="toggleHome" @ask="askFromDesk" @prep="openPrepFromDraft" @open="openFeature" @mistakes="openMistakes"/>
+        <section v-else class="welcome-banner" aria-label="今日欢迎">
+          <el-button class="classic-home-switch" round size="small" @click="toggleHome">切换 AI 工作台</el-button>
           <div class="welcome-content"><div class="welcome-eyebrow"><span class="eyebrow-dot" />{{ now.getMonth() + 1 }}月{{ now.getDate() }}日 · 今日科学</div><h1>欢迎{{ teacherName }}，美好的一天从探索开始</h1><p><template v-if="scheduleLoading || scheduleError">{{ scheduleLoading ? '正在读取课表。' : '账号课表暂时无法读取。' }}</template><template v-else>{{ scheduleVersion ? '账号课表' : '浏览器课表' }}今天有 <strong>{{ todayCourses.length }} 节科学课</strong>。</template><template v-if="todayPendingCount !== null && !todoError"><strong>{{ todayPendingCount }} 项任务</strong>待办。</template><template v-else>今日待办正在核对。</template></p></div>
           <div class="banner-art" aria-hidden="true"><div class="orbit orbit-one"/><div class="orbit orbit-two"/><div class="planet planet-one"/><div class="planet planet-two"/><div class="planet planet-three"/><span class="sparkle sparkle-one">✧</span><span class="sparkle sparkle-two">✦</span><span class="sparkle sparkle-three">✧</span></div>
         </section>

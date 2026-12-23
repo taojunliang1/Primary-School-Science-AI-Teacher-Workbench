@@ -25,6 +25,7 @@ class Settings:
     serve_frontend: bool = True
     deepseek_api_key: str = field(default="", repr=False)
     auto_login: bool = False
+    archive_reports: bool = False
 
     @classmethod
     def from_env(cls):
@@ -38,4 +39,5 @@ class Settings:
             secret,
             deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
             auto_login=auto_login,
+            archive_reports=True,
         )

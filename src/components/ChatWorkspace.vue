@@ -164,7 +164,9 @@ watch([() => props.promptRequest, loading], ([request, restoring]) => {
   active.value.model = request.model || 'general'
   if (request.subjectId) active.value.subjectId = request.subjectId
   draft.value.text = request.text
+  if (request.files?.length) addFiles({target:{files:request.files}})
   emit('prompt-consumed')
+  if (request.send) return send()
   nextTick(() => composer.value?.focus())
 }, { immediate: true })
 

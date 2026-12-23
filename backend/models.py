@@ -1,4 +1,4 @@
-from datetime import date as CalendarDate, datetime
+from datetime import date as CalendarDate, datetime, timezone
 
 from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, MetaData, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.mysql import VARCHAR
@@ -18,6 +18,10 @@ class Base(DeclarativeBase):
 class Record:
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class UTCRecord(Record):
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
 
 class TeacherOwned:
@@ -177,3 +181,5 @@ class LessonDiagnosis(Record, TeacherOwned, Base):
 # Register the additional tables on the same SQLAlchemy metadata for migrations.
 from . import collaboration_models as _collaboration_models
 from . import school_models as _school_models
+from . import mistake_models as _mistake_models
+from . import practice_models as _practice_models

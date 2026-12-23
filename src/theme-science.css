@@ -219,4 +219,9 @@
 .priority-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .priority-dot.normal { background: #9ca3af; }
 .priority-dot.high { background: #ef4444; }
+.classic-home-switch.el-button { position:absolute; z-index:3; top:12px; right:14px; }
+.sidebar-scroll nav > .nav-link + .nav-link { margin-top:5px; }
+@media(max-width:650px) {
+  .classic-home-switch.el-button { top:7px; right:8px; }
+}
 .priority-dot.low { background: #10b981; }
